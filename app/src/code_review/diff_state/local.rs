@@ -12,6 +12,11 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use instant::Instant;
 #[cfg(feature = "local_fs")]
+#[path = "metadata_refresh.rs"]
+mod metadata_refresh;
+#[cfg(feature = "local_fs")]
+use metadata_refresh::{Completion, MetadataRefresh};
+#[cfg(feature = "local_fs")]
 use warp_util::standardized_path::StandardizedPath;
 
 cfg_if::cfg_if! {
@@ -205,6 +210,8 @@ pub struct LocalDiffStateModel {
     metadata: Option<DiffMetadata>,
     computing_diffs_abort_handle: Option<SpawnedFutureHandle>,
     computing_metadata_abort_handle: Option<SpawnedFutureHandle>,
+    #[cfg(feature = "local_fs")]
+    metadata_refresh: MetadataRefresh,
     /// Start time for the latest caller-tracked full diff load.
     tracked_diff_load_start_time: Option<Instant>,
     /// Controls whether periodic throttled metadata refresh is active.
@@ -289,6 +296,7 @@ impl LocalDiffStateModel {
             metadata: None,
             computing_diffs_abort_handle: None,
             computing_metadata_abort_handle: None,
+            metadata_refresh: MetadataRefresh::default(),
             tracked_diff_load_start_time: None,
             metadata_refresh_enabled: false,
             file_invalidation: FileInvalidationState::new(queue),
@@ -895,6 +903,10 @@ impl LocalDiffStateModel {
     ) {
         let was_enabled = self.metadata_refresh_enabled;
         self.metadata_refresh_enabled = enabled;
+        #[cfg(feature = "local_fs")]
+        if was_enabled && !enabled {
+            self.cancel_metadata_refresh();
+        }
         if !was_enabled && enabled {
             self.refresh_diff_metadata_for_current_repo(false, ctx);
         }
@@ -917,9 +929,9 @@ impl LocalDiffStateModel {
             .as_ref(ctx)
             .root_dir()
             .to_local_path_lossy();
-        if let Some(handle) = self.computing_metadata_abort_handle.take() {
-            handle.abort();
-        }
+        let Some(generation) = self.metadata_refresh.request(should_reload_diffs) else {
+            return;
+        };
 
         // Always include base branch metadata since only code review uses this model now.
         let include_base_branch = true;
@@ -927,9 +939,28 @@ impl LocalDiffStateModel {
             async move {
                 Self::load_metadata_for_repo(current_repository_path, include_base_branch).await
             },
-            move |me, res, ctx| me.handle_updated_metadata_for_repo(res, should_reload_diffs, ctx),
+            move |me, res, ctx| {
+                let queued = match me.metadata_refresh.complete(generation) {
+                    Completion::Stale => return,
+                    Completion::Idle => None,
+                    Completion::Queued(reload) => Some(reload),
+                };
+                me.computing_metadata_abort_handle = None;
+                me.handle_updated_metadata_for_repo(res, should_reload_diffs, ctx);
+                if let Some(reload) = queued {
+                    me.refresh_diff_metadata_for_current_repo(reload, ctx);
+                }
+            },
         );
         self.computing_metadata_abort_handle = Some(abort_handle);
+    }
+
+    #[cfg(feature = "local_fs")]
+    fn cancel_metadata_refresh(&mut self) {
+        self.metadata_refresh.cancel();
+        if let Some(handle) = self.computing_metadata_abort_handle.take() {
+            handle.abort();
+        }
     }
 
     #[cfg(not(feature = "local_fs"))]
@@ -949,6 +980,7 @@ impl LocalDiffStateModel {
     ) {
         use std::time::Duration;
 
+        self.cancel_metadata_refresh();
         // Assign the repository handle before spawning the registration future.
         // `registration_future` may resolve immediately (e.g. watcher already active), and
         // `handle_repository_updated` relies on `self.repository` being available for cleanup.
@@ -960,16 +992,7 @@ impl LocalDiffStateModel {
         // triggers metadata) and `load_diffs_for_current_repo` (which triggers
         // diffs), so nothing is lost — just deferred.
         if self.metadata_refresh_enabled {
-            let new_repository_root = new_repository.as_ref(ctx).root_dir().to_local_path_lossy();
-            // Always include base branch metadata since only code review uses this model now.
-            let include_base_branch = true;
-            let abort_handle = ctx.spawn(
-                async move {
-                    Self::load_metadata_for_repo(new_repository_root, include_base_branch).await
-                },
-                move |me, res, ctx| me.handle_updated_metadata_for_repo(res, true, ctx),
-            );
-            self.computing_metadata_abort_handle = Some(abort_handle);
+            self.refresh_diff_metadata_for_current_repo(true, ctx);
             self.state = InternalDiffState::Loading;
         }
 
@@ -3015,6 +3038,8 @@ impl LocalDiffStateModel {
             metadata: None,
             computing_diffs_abort_handle: None,
             computing_metadata_abort_handle: None,
+            #[cfg(feature = "local_fs")]
+            metadata_refresh: MetadataRefresh::default(),
             tracked_diff_load_start_time: None,
             metadata_refresh_enabled: false,
             #[cfg(feature = "local_fs")]

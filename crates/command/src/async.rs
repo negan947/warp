@@ -10,6 +10,10 @@ use std::{fmt, io};
 
 use async_process::Child;
 
+#[cfg(windows)]
+#[path = "async_job.rs"]
+mod job;
+
 /// Wrapper around a [`async_process::Command`] that ensures any new Command is set with the windows
 /// `CREATE_NO_WINDOW` flag to avoid a console window temporarily popping up.
 pub struct Command {
@@ -17,6 +21,8 @@ pub struct Command {
     stdin_is_default: bool,
     stdout_is_default: bool,
     stderr_is_default: bool,
+    #[cfg(windows)]
+    kill_on_drop: bool,
 }
 
 impl fmt::Debug for Command {
@@ -112,6 +118,8 @@ impl Command {
             stdin_is_default: true,
             stdout_is_default: true,
             stderr_is_default: true,
+            #[cfg(windows)]
+            kill_on_drop: false,
         }
     }
 
@@ -343,6 +351,10 @@ impl Command {
     /// cmd.kill_on_drop(true);
     /// ```
     pub fn kill_on_drop(&mut self, kill_on_drop: bool) -> &mut Command {
+        #[cfg(windows)]
+        {
+            self.kill_on_drop = kill_on_drop;
+        }
         self.inner.kill_on_drop(kill_on_drop);
         self
     }
@@ -435,4 +447,60 @@ impl Command {
 
         self.inner.output()
     }
+
+    /// Collects output with a Windows job owning the command and its descendants until completion.
+    #[cfg(windows)]
+    pub async fn output_in_job(&mut self) -> io::Result<Output> {
+        self.output_in_job_with(job::assign_and_resume).await
+    }
+
+    #[cfg(windows)]
+    async fn output_in_job_with(
+        &mut self,
+        assign_and_resume: impl FnOnce(&Child) -> io::Result<win32job::Job>,
+    ) -> io::Result<Output> {
+        use async_process::windows::CommandExt;
+        use windows::Win32::System::Threading::{
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+        };
+
+        if self.stdin_is_default {
+            self.inner.stdin(Stdio::null());
+        }
+        if self.stdout_is_default {
+            self.inner.stdout(Stdio::piped());
+        }
+        if self.stderr_is_default {
+            self.inner.stderr(Stdio::piped());
+        }
+        self.inner.kill_on_drop(true);
+        let restore_flags = if cfg!(feature = "test-util") {
+            0
+        } else {
+            CREATE_NO_WINDOW.0 | CREATE_BREAKAWAY_FROM_JOB.0
+        };
+        // Internal jobs can nest in the application's job; terminal commands keep their
+        // existing breakaway policy when the builder is reused through the normal APIs.
+        self.inner
+            .creation_flags(CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0);
+        let child = self.inner.spawn();
+        self.inner.creation_flags(restore_flags);
+        self.inner.kill_on_drop(self.kill_on_drop);
+        let mut child = child?;
+        let job = match assign_and_resume(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.status().await;
+                return Err(error);
+            }
+        };
+        let output = child.output().await;
+        drop(job);
+        output
+    }
 }
+
+#[cfg(all(test, windows))]
+#[path = "async_job_tests.rs"]
+mod job_tests;

@@ -35,10 +35,11 @@ pub async fn run_git_command_with_env(
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| anyhow!("Failed to execute git command: {}", e))?;
+    #[cfg(windows)]
+    let output = cmd.output_in_job().await;
+    #[cfg(not(windows))]
+    let output = cmd.output().await;
+    let output = output.map_err(|e| anyhow!("Failed to execute git command: {}", e))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr);
