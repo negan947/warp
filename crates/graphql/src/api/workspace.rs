@@ -1,5 +1,6 @@
+use warp_graphql_schema::schema;
+
 use super::billing::{BillingCycleUsageHistory, BillingMetadata, BonusGrantsInfo};
-use crate::schema;
 use crate::user::DiscoverableTeamData;
 
 #[derive(cynic::QueryFragment, Debug, Clone)]
@@ -16,7 +17,6 @@ pub struct Workspace {
     pub settings: WorkspaceSettings,
     pub has_billing_history: bool,
     pub pending_email_invites: Vec<EmailInvite>,
-    pub invite_link_domain_restrictions: Vec<InviteLinkDomainRestriction>,
     pub is_eligible_for_discovery: bool,
     pub feature_model_choice: FeatureModelChoice,
     pub total_requests_used_since_last_refresh: i32,
@@ -122,6 +122,8 @@ pub struct WorkspaceMemberUsageInfo {
     pub is_unlimited: bool,
     pub request_limit: i32,
     pub requests_used_since_last_refresh: i32,
+    pub included_usage_cents: Option<f64>,
+    pub usage_cents_used_since_last_refresh: Option<f64>,
     pub is_request_limit_prorated: bool,
 }
 
@@ -140,7 +142,6 @@ pub struct AmbientAgentSettings {
 #[derive(cynic::QueryFragment, Debug, Clone)]
 pub struct WorkspaceSettings {
     pub is_discoverable: bool,
-    pub is_invite_link_enabled: bool,
     pub llm_settings: LlmSettings,
     pub team_byo: Option<TeamByoSettings>,
     pub telemetry_settings: TelemetrySettings,
@@ -303,7 +304,6 @@ pub struct Team {
     pub members: Vec<TeamMember>,
     pub settings: TeamSettings,
     pub color: Option<String>,
-    pub invite_link: Option<String>,
     pub visibility: TeamVisibility,
     pub feature_model_choice: FeatureModelChoice,
 }
@@ -483,12 +483,6 @@ pub struct LlmSettings {
 }
 
 #[derive(cynic::QueryFragment, Debug, Clone)]
-pub struct InviteLinkDomainRestriction {
-    pub uid: cynic::Id,
-    pub domain: String,
-}
-
-#[derive(cynic::QueryFragment, Debug, Clone)]
 pub struct EmailInvite {
     pub email: String,
     pub expired: bool,
@@ -506,4 +500,5 @@ pub struct AddonCreditsSettings {
     pub auto_reload_enabled: bool,
     pub max_monthly_spend_cents: Option<i32>,
     pub selected_auto_reload_credit_denomination: Option<i32>,
+    pub selected_auto_reload_usage_cents: Option<i32>,
 }

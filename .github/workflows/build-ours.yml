@@ -5,6 +5,8 @@
 name: build-ours
 on:
   workflow_dispatch:
+  push:
+    branches: [ours-merged]
 permissions:
   contents: read
 jobs:

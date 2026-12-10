@@ -1,25 +1,26 @@
 use std::cmp::Ordering;
 use std::path::PathBuf;
 
+use ai::llm_provider::LLMProvider;
 use chrono::Utc;
+use cloud_object_models::{
+    ActionPermission, AgentModeCommandExecutionPredicate, ComputerUsePermission,
+    WriteToPtyPermission,
+};
+use cloud_objects::ids::ServerId;
+use ordered_float::OrderedFloat;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use warp_graphql::billing::{AddonCreditAutoReloadStatus, ServiceAgreement, ServiceAgreementType};
-pub use warp_graphql::billing::{
-    AiCreditsUsageAndCostSubjectType, AiCreditsUsageAndCostType, AiCreditsUsageBucket,
-    AiCreditsUsageSource,
+use warp_graphql::billing::{
+    AddonCreditAutoReloadStatus, AddonCreditsOption, AiCreditsUsageAndCostSubjectType,
+    AiCreditsUsageAndCostType, AiCreditsUsageBucket, AiCreditsUsageSource, ServiceAgreement,
+    ServiceAgreementType,
 };
+use warp_server_auth::user_uid::UserUid;
 
 use super::gql_convert::{ToAgentModeCommandExecutionPredicates, ToPathBufs};
 use super::team::{DiscoverableTeam, MembershipRole, Team};
-use crate::ai::execution_profiles::{
-    ActionPermission, ComputerUsePermission, WriteToPtyPermission,
-};
-use crate::ai::llms::{LLMModelHost, LLMProvider, ModelsByFeature};
-use crate::auth::UserUid;
-use crate::server::ids::ServerId;
-use crate::settings::AgentModeCommandExecutionPredicate;
-
+use crate::ai::llms::{LLMModelHost, ModelsByFeature};
 #[derive(Clone, Copy, Hash, Debug, PartialEq, Eq)]
 pub struct WorkspaceUid(ServerId);
 impl From<String> for WorkspaceUid {
@@ -52,7 +53,6 @@ pub struct Workspace {
     pub settings: WorkspaceSettings,
     /// The resolved-teamless model catalog -- fallback to this when teams[x].feature_model_choice isn't available
     pub feature_model_choice: ModelsByFeature,
-    pub invite_link_domain_restrictions: Vec<InviteLinkDomainRestriction>,
     pub pending_email_invites: Vec<EmailInvite>,
     // If the team is eligible for discovery, then show toggle for setting discoverability to the team's admin
     pub is_eligible_for_discovery: bool,
@@ -87,7 +87,6 @@ impl Workspace {
             has_billing_history: false,
             settings: Default::default(), // TODO: persistence wrapper instead of default
             feature_model_choice: feature_model_choice.unwrap_or_default(),
-            invite_link_domain_restrictions: Default::default(),
             pending_email_invites: Default::default(),
             is_eligible_for_discovery: false,
             members: Default::default(),
@@ -198,21 +197,16 @@ impl Workspace {
         }
     }
 
-    /// Returns the price in cents for the selected auto-reload credit denomination,
+    /// Returns the price in cents for the selected auto-reload pack,
     /// including any plan surcharge (premium plans reload at the premium price).
-    /// Returns None if auto-reload is not configured or if the denomination can't be found in pricing options.
+    /// Returns None if auto-reload is not configured or if the pack can't be found in pricing options.
     pub fn get_auto_reload_price_cents(
         &self,
-        addon_credits_options: &[warp_graphql::billing::AddonCreditsOption],
+        addon_credits_options: &[AddonCreditsOption],
     ) -> Option<i32> {
-        let selected_credits = self
-            .settings
+        self.settings
             .addon_credits_settings
-            .selected_auto_reload_credit_denomination?;
-
-        addon_credits_options
-            .iter()
-            .find(|option| option.credits == selected_credits)
+            .selected_auto_reload_option(addon_credits_options)
             .map(|option| {
                 option.price_usd_cents_with_premium(
                     self.billing_metadata.addon_credits_price_premium_bps(),
@@ -235,6 +229,12 @@ pub struct WorkspaceMemberUsageInfo {
     pub is_unlimited: bool,
     pub request_limit: i32,
     pub requests_used_since_last_refresh: i32,
+    /// The member's `includedUsageCents`: their included monthly allowance in US cents, when
+    /// the server sends one; never sent when usage is unlimited.
+    pub included_usage_cents: Option<OrderedFloat<f64>>,
+    /// The member's `usageCentsUsedSinceLastRefresh`: how much of that allowance they have
+    /// used, in US cents, when the server sends one; never sent when usage is unlimited.
+    pub usage_cents_used_since_last_refresh: Option<OrderedFloat<f64>>,
     pub is_request_limit_prorated: bool,
 }
 
@@ -269,24 +269,6 @@ impl Ord for EmailInvite {
     }
 }
 
-#[derive(Clone, Eq, PartialEq, Debug)]
-pub struct InviteLinkDomainRestriction {
-    pub uid: ServerId,
-    pub domain: String,
-}
-
-impl PartialOrd for InviteLinkDomainRestriction {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for InviteLinkDomainRestriction {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.domain.cmp(&other.domain)
-    }
-}
-
 /// This enum is the rust representation of `CustomerType` from the GraphQL Schema.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum CustomerType {
@@ -301,6 +283,7 @@ pub enum CustomerType {
     Lightspeed,
     Build,
     BuildMax,
+    Scale,
     Unknown,
 }
 
@@ -317,6 +300,7 @@ impl CustomerType {
             CustomerType::Lightspeed => "Lightspeed".to_string(),
             CustomerType::Build => "Build".to_string(),
             CustomerType::BuildMax => "Max".to_string(),
+            CustomerType::Scale => "Scale".to_string(),
             CustomerType::Unknown => "".to_string(),
         }
     }
@@ -442,6 +426,26 @@ impl PurchaseAddOnCreditsPolicy {
     }
 }
 
+/// The unit a plan charges AI usage in, as the server states it on the tier. The rollout signal
+/// for dollars-first displays: while a plan charges in credits, the credit figures stay
+/// authoritative even when a response also carries cents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChargeUnit {
+    #[default]
+    Credits,
+    /// US cents: usage is billed in dollars.
+    Cents,
+}
+
+/// Plan terms carried by the user's own tier rather than a workspace's. A teamless user's only
+/// workspace is the server's placeholder, which the client drops, so this is the only place
+/// their plan terms survive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserTier {
+    pub purchase_policy: Option<PurchaseAddOnCreditsPolicy>,
+    pub charge_unit: ChargeUnit,
+}
+
 #[derive(Clone, Debug, Copy, Serialize, Deserialize)]
 pub struct EnterprisePayAsYouGoPolicy {
     pub enabled: bool,
@@ -529,6 +533,7 @@ pub enum HostEnablementSetting {
 pub struct Tier {
     pub name: String,
     pub description: String,
+    pub charge_unit: ChargeUnit,
     pub warp_ai_policy: Option<WarpAiPolicy>,
     pub workspace_size_policy: Option<WorkspaceSizePolicy>,
     pub shared_notebooks_policy: Option<SharedNotebooksPolicy>,
@@ -618,8 +623,8 @@ pub struct BillingCycleUsageEntry {
     pub cost_type: AiCreditsUsageAndCostType,
     pub usage_bucket: AiCreditsUsageBucket,
     pub usage_source: AiCreditsUsageSource,
-    pub credits_used: i32,
-    pub cost_cents: i32,
+    pub credits_used: f64,
+    pub cost_cents: f64,
     /// Uid of the team this usage is attributed to. `billingCycleUsageHistory`
     /// is workspace-wide, so this is what scopes an entry to a single team.
     /// `None` for rows written before usage attribution shipped and for the
@@ -668,7 +673,8 @@ impl BillingMetadata {
             | CustomerType::Business
             | CustomerType::Enterprise
             | CustomerType::Build
-            | CustomerType::BuildMax => false,
+            | CustomerType::BuildMax
+            | CustomerType::Scale => false,
             CustomerType::Free
             | CustomerType::Legacy
             | CustomerType::Prosumer
@@ -701,7 +707,8 @@ impl BillingMetadata {
             | CustomerType::Business
             | CustomerType::Lightspeed
             | CustomerType::Build
-            | CustomerType::BuildMax => true,
+            | CustomerType::BuildMax
+            | CustomerType::Scale => true,
             CustomerType::Free
             | CustomerType::Enterprise
             | CustomerType::Legacy
@@ -719,13 +726,18 @@ impl BillingMetadata {
             | CustomerType::Enterprise
             | CustomerType::Legacy
             | CustomerType::Build
-            | CustomerType::BuildMax => true,
+            | CustomerType::BuildMax
+            | CustomerType::Scale => true,
             CustomerType::Free | CustomerType::Unknown => false,
         }
     }
 
     pub fn is_on_stripe_paid_plan(&self) -> bool {
         BillingMetadata::is_stripe_paid_plan(self.customer_type)
+    }
+
+    pub fn is_on_scale_plan(&self) -> bool {
+        self.customer_type == CustomerType::Scale
     }
 
     pub fn is_on_build_plan(&self) -> bool {
@@ -768,6 +780,7 @@ impl BillingMetadata {
             | CustomerType::Enterprise
             | CustomerType::Build
             | CustomerType::BuildMax
+            | CustomerType::Scale
             | CustomerType::Unknown => false,
         }
     }
@@ -1026,6 +1039,43 @@ pub struct AddonCreditsSettings {
     pub auto_reload_enabled: bool,
     pub max_monthly_spend_cents: Option<i32>,
     pub selected_auto_reload_credit_denomination: Option<i32>,
+    /// The list price of the selected auto-reload pack, which is the usage it buys for a
+    /// workspace billed in dollars. `None` when auto-reload is not configured or the
+    /// workspace is billed in credits.
+    #[serde(default)]
+    pub selected_auto_reload_usage_cents: Option<i32>,
+}
+
+impl AddonCreditsSettings {
+    /// Whether `option` is the catalog pack auto-reload is configured to buy. A pack sold in
+    /// dollars is matched by its list price, which survives the credit count a pack is listed
+    /// under changing; otherwise by credit denomination.
+    fn is_selected_auto_reload_option(&self, option: &AddonCreditsOption) -> bool {
+        match (self.selected_auto_reload_usage_cents, option.usage_cents) {
+            (Some(selected_usage_cents), Some(usage_cents)) => selected_usage_cents == usage_cents,
+            (None, _) | (_, None) => self
+                .selected_auto_reload_credit_denomination
+                .is_some_and(|credits| credits == option.credits),
+        }
+    }
+
+    pub fn selected_auto_reload_option<'a>(
+        &self,
+        options: &'a [AddonCreditsOption],
+    ) -> Option<&'a AddonCreditsOption> {
+        options
+            .iter()
+            .find(|option| self.is_selected_auto_reload_option(option))
+    }
+
+    pub fn selected_auto_reload_option_index(
+        &self,
+        options: &[AddonCreditsOption],
+    ) -> Option<usize> {
+        options
+            .iter()
+            .position(|option| self.is_selected_auto_reload_option(option))
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1049,7 +1099,6 @@ pub struct WorkspaceSettings {
     pub secret_redaction_settings: SecretRedactionSettings,
     pub ai_permissions_settings: AiPermissionsSettings,
     pub ai_autonomy_settings: AiAutonomySettings,
-    pub is_invite_link_enabled: bool,
     pub is_discoverable: bool,
     pub usage_based_pricing_settings: UsageBasedPricingSettings,
     pub addon_credits_settings: AddonCreditsSettings,
@@ -1198,8 +1247,7 @@ pub struct TeamSandboxedAgentSettings {
 /// `is_enforced_by_workspace` / workspace-vs-team split metadata (via
 /// [`EnforceableSetting`] / [`SplitListSetting`]) so future admin UI can recover
 /// those details. Unlike `WorkspaceSettings`, it does not carry the
-/// workspace-scoped `is_invite_link_enabled` / `is_discoverable` flags (those
-/// remain on [`WorkspaceSettings`] and are read from the current workspace).
+/// workspace-scoped `is_discoverable` flag (which remains on [`WorkspaceSettings`]).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TeamSettings {
     pub ugc_collection: EnforceableSetting<UgcCollectionEnablementSetting>,

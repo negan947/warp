@@ -6,7 +6,18 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use vec1::Vec1;
 use warp_graphql::managed_secrets::{ManagedSecret, ManagedSecretConfig, ManagedSecretType};
-pub use warp_graphql::queries::task_secrets::ManagedSecretValue;
+use warp_graphql::queries::task_secrets::ManagedSecretValue;
+
+pub struct TaskStartupSecrets {
+    pub secrets: HashMap<String, ManagedSecretValue>,
+    pub gateway: Option<warp_graphql::queries::task_secrets::TaskGatewayConfiguration>,
+}
+
+impl std::fmt::Debug for TaskStartupSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TaskStartupSecrets([redacted])")
+    }
+}
 
 /// An OIDC identity token issued for a task workload.
 #[derive(Debug, Clone)]
@@ -100,6 +111,17 @@ pub trait ManagedSecretsClient: 'static + Send + Sync {
         workload_token: String,
     ) -> Result<HashMap<String, ManagedSecretValue>>;
 
+    async fn get_task_startup_secrets(
+        &self,
+        task_id: String,
+        workload_token: String,
+    ) -> Result<TaskStartupSecrets> {
+        Ok(TaskStartupSecrets {
+            secrets: self.get_task_secrets(task_id, workload_token).await?,
+            gateway: None,
+        })
+    }
+
     /// Issue a short-lived OIDC identity token for the current task.
     ///
     /// The workload token is not passed explicitly - it's automatically provided
@@ -107,6 +129,7 @@ pub trait ManagedSecretsClient: 'static + Send + Sync {
     /// (see the `ServerApi` implementation).
     async fn issue_task_identity_token(
         &self,
+        request_scope: Option<&Self::RequestScope>,
         options: IdentityTokenOptions,
     ) -> Result<TaskIdentityToken>;
 }

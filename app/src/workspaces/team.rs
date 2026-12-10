@@ -1,11 +1,11 @@
 use std::cmp::Ordering;
 
+use cloud_objects::ids::ServerId;
 use serde::{Deserialize, Serialize};
+use warp_server_auth::user_uid::UserUid;
 
-use super::workspace::{BillingMetadata, EmailInvite, InviteLinkDomainRestriction, TeamSettings};
+use super::workspace::{BillingMetadata, EmailInvite, TeamSettings, WorkspaceUid};
 use crate::ai::llms::ModelsByFeature;
-use crate::auth::UserUid;
-use crate::server::ids::ServerId;
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug, Serialize, Deserialize)]
 pub enum MembershipRole {
@@ -15,20 +15,13 @@ pub enum MembershipRole {
 }
 
 /// Governs which workspace members can discover and join a team. Orthogonal to
-/// workspace-level discoverability. Only `Open` teams support an invite link;
-/// `Private` and `Hidden` teams rely on admin-sent email invites instead.
+/// workspace-level discoverability.
 #[derive(Clone, Copy, Eq, PartialEq, Debug, Default)]
 pub enum TeamVisibility {
     #[default]
     Open,
     Private,
     Hidden,
-}
-
-impl TeamVisibility {
-    pub fn supports_invite_link(&self) -> bool {
-        matches!(self, TeamVisibility::Open)
-    }
 }
 
 impl MembershipRole {
@@ -69,6 +62,20 @@ pub struct DiscoverableTeam {
     pub team_accepting_invites: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct DiscoverableWorkspace {
+    pub workspace_uid: WorkspaceUid,
+    pub name: String,
+    pub open_teams: Vec<DiscoverableTeam>,
+    pub member_count: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DiscoveryOptions {
+    pub workspaces: Vec<DiscoverableWorkspace>,
+    pub legacy_teams: Vec<DiscoverableTeam>,
+}
+
 #[derive(PartialEq, Eq, Clone)]
 pub enum TeamDeleteDisabledReason {
     ActivePaidSubscription,
@@ -98,10 +105,8 @@ pub struct Team {
     pub name: String,
     /// The team's brand color as a hex string (e.g. "#7c3aed"), if set by the team admin.
     pub color: Option<String>,
-    pub invite_link: Option<String>,
     pub members: Vec<TeamMember>,
     pub pending_email_invites: Vec<EmailInvite>,
-    pub invite_link_domain_restrictions: Vec<InviteLinkDomainRestriction>,
     pub billing_metadata: BillingMetadata,
     pub stripe_customer_id: Option<String>,
     /// The team's effective settings, sourced from the server's `Team.settings`.
@@ -126,10 +131,8 @@ impl Team {
             uid,
             name,
             color: None,
-            invite_link: Default::default(),
             members: members.unwrap_or_default(),
             pending_email_invites: Default::default(),
-            invite_link_domain_restrictions: Default::default(),
             billing_metadata: billing_metadata.unwrap_or_default(),
             stripe_customer_id: Default::default(),
             settings: settings.unwrap_or_default(),
