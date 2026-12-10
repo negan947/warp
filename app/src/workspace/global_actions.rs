@@ -15,7 +15,6 @@ use crate::persistence::ModelEvent;
 use crate::root_view::OpenPath;
 use crate::server::server_api::ServerApiProvider;
 use crate::terminal::alt_screen_reporting::AltScreenReporting;
-use crate::terminal::general_settings::GeneralSettings;
 use crate::undo_close::UndoCloseStack;
 use crate::workspace::cross_window_tab_drag::CrossWindowTabDrag;
 use crate::workspace::{Workspace, WorkspaceAction};
@@ -135,9 +134,9 @@ fn save_app(_: &(), ctx: &mut AppContext) {
         return;
     }
 
-    if !*GeneralSettings::as_ref(ctx).restore_session {
-        return;
-    }
+    // The layout snapshot is persisted even when `restore_session` is off:
+    // startup restoration is gated separately in `root_view`, and command
+    // blocks / AI queries stay gated on the setting where they are written.
 
     // While a cross-window tab drag is active, the dragged tab's pane group
     // is in flight between source and preview windows and `get_app_state`

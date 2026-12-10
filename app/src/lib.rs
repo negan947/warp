@@ -2299,8 +2299,11 @@ pub(crate) fn initialize_app(
     // LogManager must be registered before any subsystem (e.g. MCP, LSP) that creates file-based loggers.
     ctx.add_singleton_model(|_| simple_logger::manager::LogManager::new());
 
+    // The snapshot is saved even when `restore_session` is off, so only restart
+    // previously running MCP servers when restoration is enabled.
     let running_mcp_servers = app_state
         .as_ref()
+        .filter(|_| *GeneralSettings::as_ref(ctx).restore_session)
         .map(|app_state| app_state.running_mcp_servers.as_slice())
         .unwrap_or(&[]);
 
