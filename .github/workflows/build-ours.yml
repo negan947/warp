@@ -24,6 +24,8 @@ jobs:
           rustup show
           rustc --version
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: protoc and cmake
         shell: pwsh
         run: |
@@ -36,10 +38,16 @@ jobs:
       - name: Flip the subsystem to WINDOWS (same as warp-build.cmd)
         shell: pwsh
         run: |
-          $e = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\editbin.exe' | Select-Object -First 1
-          & $e.FullName /NOLOGO /SUBSYSTEM:WINDOWS target\release\warp-oss.exe
+          $vsw = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $e = & $vsw -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\editbin.exe' | Select-Object -First 1
+          if (-not $e) { throw 'editbin.exe not found via vswhere' }
+          Write-Host "editbin: $e"
+          & $e /NOLOGO /SUBSYSTEM:WINDOWS target\release\warp-oss.exe
+          if ($LASTEXITCODE -ne 0) { throw "editbin failed ($LASTEXITCODE)" }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
+          if-no-files-found: warn
           name: warp-oss-windows
           path: |
             target/release/warp-oss.exe
