@@ -51,6 +51,8 @@ pub mod links;
 pub mod local_shell;
 #[cfg(feature = "local_tty")]
 pub mod local_tty;
+#[cfg(not(target_family = "wasm"))]
+pub mod mem_diag;
 mod meta_shortcuts;
 pub mod mock_terminal_manager;
 pub mod model;

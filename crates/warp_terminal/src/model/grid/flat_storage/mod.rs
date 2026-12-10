@@ -342,6 +342,17 @@ impl FlatStorage {
         self.get_size()
     }
 
+    /// Heap bytes from lengths and capacities only, in constant time.
+    /// Unlike [`Self::estimated_memory_usage_bytes`], this counts the content
+    /// chunks, which `GetSize` misses because they are stored inline.
+    pub fn approx_heap_bytes(&self) -> usize {
+        self.content.approx_heap_bytes()
+            + self.index.approx_heap_bytes()
+            + self.fg_color_map.approx_heap_bytes()
+            + self.bg_and_style_map.approx_heap_bytes()
+            + self.hyperlink_id_map.approx_heap_bytes()
+    }
+
     /// Returns the content [`ByteOffset`] for the given point.
     ///
     /// Returns an error if the point is outside the bounds of the structure or

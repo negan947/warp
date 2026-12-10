@@ -194,6 +194,15 @@ impl Index {
         self.rows.len()
     }
 
+    /// Heap bytes held by the row index, from capacities and lengths only.
+    /// Each non-uniform row also owns a small run vector, counted at one run.
+    pub fn approx_heap_bytes(&self) -> usize {
+        self.rows.capacity() * std::mem::size_of::<Entry>()
+            + self.grapheme_sizing.len()
+                * (std::mem::size_of::<(ByteOffset, GraphemeRuns)>() * 2
+                    + std::mem::size_of::<GraphemeRun>())
+    }
+
     /// Returns the content [`ByteOffset`] for the given point.
     ///
     /// Returns an error if:

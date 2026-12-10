@@ -384,6 +384,8 @@ impl<S> TerminalManager<S> {
         );
         let colors = model.colors();
         let model = Arc::new(FairMutex::new(model));
+        #[cfg(not(target_family = "wasm"))]
+        crate::terminal::mem_diag::register(&model);
 
         // Have ApiKeyManager subscribe to block completion events for AWS credential refresh.
         // This must happen after `model` is created, since the subscription needs it to resolve

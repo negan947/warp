@@ -352,3 +352,34 @@ fn test_blank_cells_before_hyperlink_are_not_clickable() {
     assert_eq!(flat[2].c, 'a');
     assert_eq!(flat[2].hyperlink_id(), Some(id));
 }
+
+#[test]
+fn test_approx_heap_bytes_counts_content_and_stays_bounded_at_max_rows() {
+    let columns = 80;
+    let max_rows = 2_000;
+    let line = format!("{}\n", "x".repeat(70));
+    let mut storage = FlatStorage::new(columns, Some(max_rows), None);
+    assert_eq!(storage.approx_heap_bytes(), 0);
+
+    for _ in 0..max_rows {
+        storage.push_rows_from_string(&line);
+    }
+    let at_cap = storage.approx_heap_bytes();
+    // GetSize misses the inline content chunks; the approximation must not.
+    assert!(
+        at_cap >= storage.get_size() + max_rows * 70,
+        "approx {at_cap} should cover GetSize {} plus the {} content bytes",
+        storage.get_size(),
+        max_rows * 70
+    );
+
+    for _ in 0..(3 * max_rows) {
+        storage.push_rows_from_string(&line);
+    }
+    assert_eq!(storage.total_rows(), max_rows);
+    let past_cap = storage.approx_heap_bytes();
+    assert!(
+        past_cap <= at_cap + at_cap / 10,
+        "approx bytes grew past the row cap: {at_cap} -> {past_cap}"
+    );
+}

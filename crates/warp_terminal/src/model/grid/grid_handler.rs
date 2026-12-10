@@ -411,6 +411,26 @@ pub(crate) enum FullGridClearBehavior {
     Scroll,
 }
 
+/// Constant-time memory figures for one grid, from lengths and capacities.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GridMemDiag {
+    pub rows: usize,
+    pub scrollback_bytes: usize,
+    pub active_grid_bytes: usize,
+    pub hyperlink_bytes: usize,
+    pub secrets: usize,
+}
+
+impl std::ops::AddAssign for GridMemDiag {
+    fn add_assign(&mut self, other: Self) {
+        self.rows += other.rows;
+        self.scrollback_bytes += other.scrollback_bytes;
+        self.active_grid_bytes += other.active_grid_bytes;
+        self.hyperlink_bytes += other.hyperlink_bytes;
+        self.secrets += other.secrets;
+    }
+}
+
 /// An implementation of `ansi::Handler` that writes to a `Grid`.
 #[derive(Clone)]
 pub struct GridHandler {
@@ -1829,6 +1849,17 @@ impl GridHandler {
     /// grid's maximum scrollback limit.
     pub fn num_lines_truncated(&self) -> u64 {
         self.flat_storage.num_truncated_rows()
+    }
+
+    /// Constant-time memory accounting for this grid (WARP_MEM_DIAG).
+    pub fn mem_diag(&self) -> GridMemDiag {
+        GridMemDiag {
+            rows: self.flat_storage.total_rows() + self.grid.total_rows(),
+            scrollback_bytes: self.flat_storage.approx_heap_bytes(),
+            active_grid_bytes: self.grid.estimated_heap_usage_bytes(),
+            hyperlink_bytes: self.hyperlink_registry.approx_heap_bytes(),
+            secrets: self.secrets.len(),
+        }
     }
 
     /// Finishes the grid.

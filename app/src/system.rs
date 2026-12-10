@@ -3,6 +3,7 @@ cfg_if::cfg_if! {
         mod info;
         mod memory_footprint;
         pub use info::SystemInfo;
+        pub(crate) use memory_footprint::memory_footprint_bytes;
     }
 }
 

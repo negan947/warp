@@ -79,6 +79,13 @@ impl Content {
         self.active_chunk.push_char_or_str(grapheme.content());
     }
 
+    /// Heap bytes held by the filled chunks, from the chunk count alone. The
+    /// chunks live inline in B-tree nodes, which append-only inserts leave
+    /// about half full, so each stored chunk costs about twice its size.
+    pub fn approx_heap_bytes(&self) -> usize {
+        self.filled_chunks.len() * std::mem::size_of::<(ByteOffset, Chunk)>() * 2
+    }
+
     /// Truncates the content to the given length, in bytes.
     pub fn truncate(&mut self, new_len: ByteOffset) {
         // Split off any chunks that end after our new length.

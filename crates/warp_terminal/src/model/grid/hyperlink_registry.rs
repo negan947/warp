@@ -109,6 +109,12 @@ impl HyperlinkRegistry {
     pub fn len_for_test(&self) -> usize {
         self.by_id.len()
     }
+
+    /// Table heap bytes from capacities only (URI strings not counted).
+    pub fn approx_heap_bytes(&self) -> usize {
+        self.by_link.capacity() * (std::mem::size_of::<(Hyperlink, HyperlinkId)>() + 1)
+            + self.by_id.capacity() * std::mem::size_of::<Hyperlink>()
+    }
 }
 
 #[cfg(test)]

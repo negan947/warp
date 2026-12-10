@@ -30,6 +30,12 @@ impl<A> AttributeMap<A> {
         }
     }
 
+    /// Heap bytes held by the map, from its length alone (append-only B-tree
+    /// nodes are about half full).
+    pub fn approx_heap_bytes(&self) -> usize {
+        self.map.len() * std::mem::size_of::<(ByteOffset, A)>() * 2
+    }
+
     /// Truncates the attribute map to the given content offset.
     pub fn truncate(&mut self, new_len: ByteOffset) {
         // Split off any ranges that end after our new length.
