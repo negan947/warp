@@ -12,14 +12,11 @@ use windows::Win32::System::Threading::{
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
-pub(super) fn assign_and_resume(child: &Child) -> io::Result<win32job::Job> {
-    let job = win32job::Job::create().map_err(io::Error::other)?;
-    let mut limits = job.query_extended_limit_info().map_err(io::Error::other)?;
-    limits.limit_kill_on_job_close();
-    job.set_extended_limit_info(&limits)
-        .map_err(io::Error::other)?;
-    job.assign_process(child.as_raw_handle() as isize)
-        .map_err(io::Error::other)?;
+use crate::windows::ProcessJob;
+
+pub(super) fn assign_and_resume(child: &Child) -> io::Result<ProcessJob> {
+    // Kill-on-close with no breakaway: the tree ends when the job is dropped.
+    let job = ProcessJob::create_for(child.id())?;
 
     // The initial thread remains suspended until job assignment, so a launcher cannot race
     // descendant creation ahead of its cancellation scope.
