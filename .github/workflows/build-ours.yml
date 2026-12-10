@@ -1,0 +1,45 @@
+# Manual build of Alex's Warp fork (warp-oss, release_bundle,gui) on a GitHub-hosted Windows runner.
+# Public repo, so standard hosted runners are free (CI CD session, 2026-12-10; this account's plan: nedovedit).
+# Not tested yet. Dispatch: gh workflow run build-ours.yml --ref ours-2026-12-10 (Alex's own `!` line, rail #64).
+# Mirrors src/warp-build.cmd: cargo build --release --bin warp-oss --features release_bundle,gui, then editbin /SUBSYSTEM:WINDOWS.
+name: build-ours
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain from rust-toolchain.toml
+        shell: pwsh
+        run: |
+          rustup show
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+      - name: protoc and cmake
+        shell: pwsh
+        run: |
+          choco install protoc --no-progress -y
+          cmake --version
+          protoc --version
+      - name: Build release
+        shell: pwsh
+        run: cargo build --release --bin warp-oss --features release_bundle,gui
+      - name: Flip the subsystem to WINDOWS (same as warp-build.cmd)
+        shell: pwsh
+        run: |
+          $e = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\editbin.exe' | Select-Object -First 1
+          & $e.FullName /NOLOGO /SUBSYSTEM:WINDOWS target\release\warp-oss.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: warp-oss-windows
+          path: |
+            target/release/warp-oss.exe
+            target/release/*.dll
+          retention-days: 14
