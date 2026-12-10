@@ -7228,6 +7228,50 @@ impl Workspace {
                 tab.selected_color = SelectedTabColor::Color(color);
             }
         }
+        if let Some(group_name) = tab_config.group.as_deref().filter(|name| !name.is_empty())
+            && FeatureFlag::GroupedTabs.is_enabled()
+        {
+            // Duplicate names resolve to the group that appears first in tab order.
+            let existing_group_id = self
+                .tabs
+                .iter()
+                .filter_map(|tab| tab.group_id)
+                .find(|id| {
+                    self.tab_groups
+                        .get(id)
+                        .is_some_and(|group| group.name.as_deref() == Some(group_name))
+                });
+            let group_id = match existing_group_id {
+                Some(group_id) => group_id,
+                None => {
+                    let mut group = TabGroup::new();
+                    group.name = Some(group_name.to_owned());
+                    if let Some(color) = tab_config.group_color {
+                        group.color = SelectedTabColor::Color(color);
+                    }
+                    let group_id = group.id;
+                    self.tab_groups.insert(group_id, group);
+                    group_id
+                }
+            };
+            let tab_index = self.active_tab_index;
+            if self.tabs.get(tab_index).and_then(|tab| tab.group_id) == Some(group_id) {
+                // Inherited the group via `NewTabPlacement`: keep restore order by
+                // moving the tab to the end of the group.
+                self.expand_tab_group(group_id, ctx);
+                if let Some(target) = self.index_after_group(group_id) {
+                    self.move_tab_to_index(tab_index, target, ctx);
+                }
+            } else {
+                self.move_tab_to_group(tab_index, group_id, ctx);
+            }
+            ctx.dispatch_global_action("workspace:save_app", ());
+        } else if tab_config.group.as_deref() == Some("") {
+            // An empty `group` means "must be ungrouped", even if the tab
+            // inherited the active tab's group.
+            self.remove_tab_from_group(self.active_tab_index, ctx);
+            ctx.dispatch_global_action("workspace:save_app", ());
+        }
     }
 
     /// Opens a tab config, showing the param-fill modal when the config has parameters,

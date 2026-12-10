@@ -42,6 +42,8 @@ fn build_test_tab_config_toml(name: &str, commands: Vec<String>) -> String {
         name: name.to_string(),
         title: None,
         color: None,
+        group: None,
+        group_color: None,
         panes: vec![TabConfigPaneNode {
             id: "main".to_string(),
             pane_type: Some(TabConfigPaneType::Terminal),
@@ -116,8 +118,25 @@ fn test_parse_minimal_toml() {
 
     assert_eq!(config.name, "Plain Tab");
     assert!(config.title.is_none());
+    assert!(config.group.is_none());
+    assert!(config.group_color.is_none());
     assert!(config.panes.is_empty());
     assert!(config.params.is_empty());
+}
+
+#[test]
+fn test_parse_group_and_group_color() {
+    let toml = r#"
+name = "Grouped Tab"
+group = "TRACKING"
+group_color = "green"
+"#;
+    let config: TabConfig = toml::from_str(toml).expect("Should parse group fields");
+    assert_eq!(config.group.as_deref(), Some("TRACKING"));
+    assert_eq!(
+        config.group_color,
+        Some(crate::themes::theme::AnsiColorIdentifier::Green)
+    );
 }
 
 #[test]
