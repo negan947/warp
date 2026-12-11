@@ -2620,9 +2620,10 @@ impl TerminalModel {
         delegate!(self.set_marked_text(marked_text, selected_range))
     }
 
-    pub fn clear_marked_text(&mut self) {
+    /// Returns whether there was marked text to clear.
+    pub fn clear_marked_text(&mut self) -> bool {
         if !FeatureFlag::ImeMarkedText.is_enabled() {
-            return;
+            return false;
         }
         delegate!(self.clear_marked_text())
     }

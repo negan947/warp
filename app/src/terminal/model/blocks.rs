@@ -389,6 +389,12 @@ pub struct BlockList {
     /// removed and re-appended so it stays last.
     pinned_to_bottom: Option<EntityId>,
     is_executing_oz_environment_startup_commands: bool,
+
+    /// Set whenever a block is handed out mutably, because callers can change a block's height
+    /// (e.g. hiding its command grid) without updating `block_heights`. Cleared by the full rebuild
+    /// in `update_blocks_and_sumtree`. Lets the per-frame rich-content update skip that O(blocks)
+    /// rebuild when nothing changed.
+    block_heights_maybe_stale: bool,
 }
 
 #[cfg(debug_assertions)]
@@ -707,6 +713,7 @@ impl BlockList {
             active_conversation_context: None,
             pinned_to_bottom: None,
             is_executing_oz_environment_startup_commands: false,
+            block_heights_maybe_stale: true,
         }
     }
 
@@ -1628,6 +1635,7 @@ impl BlockList {
 
     /// Gets the active background block, if one exists.
     pub(super) fn background_block_mut(&mut self) -> Option<&mut Block> {
+        self.block_heights_maybe_stale = true;
         // The active background block will be the one immediately before
         // the active block, skipping over any in-band commands.
         let mut index = self.active_block_index().0.checked_sub(1)?;
@@ -1656,6 +1664,7 @@ impl BlockList {
     }
 
     pub fn active_block_mut(&mut self) -> &mut Block {
+        self.block_heights_maybe_stale = true;
         self.blocks
             .last_mut()
             .expect("Blocklist should not be empty")
@@ -1670,6 +1679,7 @@ impl BlockList {
     }
 
     pub fn mut_block_from_id(&mut self, id: &BlockId) -> Option<&mut Block> {
+        self.block_heights_maybe_stale = true;
         self.block_index_for_id(id)
             .and_then(|index| self.blocks.get_mut(index.0))
     }
@@ -2013,6 +2023,7 @@ impl BlockList {
     }
 
     pub fn blocks_mut(&mut self) -> &mut Vec<Block> {
+        self.block_heights_maybe_stale = true;
         &mut self.blocks
     }
 
@@ -2026,6 +2037,7 @@ impl BlockList {
     }
 
     pub fn block_at_mut(&mut self, index: BlockIndex) -> Option<&mut Block> {
+        self.block_heights_maybe_stale = true;
         self.blocks.get_mut(index.0)
     }
 
@@ -2444,6 +2456,7 @@ impl BlockList {
             }
             new_sum_tree
         };
+        self.block_heights_maybe_stale = false;
 
         // We also need to update the pending background block (if one
         // exists), as it is not part of the tree.
@@ -2540,6 +2553,11 @@ impl BlockList {
         &mut self,
         updated_heights: &HashMap<EntityId, BlockHeight>,
     ) {
+        // Layout calls this twice per frame; with nothing measured and no block handed out
+        // mutably since the last full rebuild, that rebuild would reproduce the same tree.
+        if updated_heights.is_empty() && !self.block_heights_maybe_stale {
+            return;
+        }
         self.update_blocks_and_sumtree(None, Some(updated_heights), |_| {}, |_| {});
     }
 
@@ -3670,13 +3688,13 @@ impl BlockList {
         active_block.set_marked_text(marked_text, selected_range);
     }
 
-    pub(in crate::terminal) fn clear_marked_text(&mut self) {
-        let active_block = self.active_block_mut();
-        if !active_block.is_active_and_long_running() {
+    /// Returns whether there was marked text to clear.
+    pub(in crate::terminal) fn clear_marked_text(&mut self) -> bool {
+        if !self.active_block().is_active_and_long_running() {
             log::warn!("Tried to clear marked text on blocklist while no block was active");
-            return;
+            return false;
         }
-        active_block.clear_marked_text();
+        self.active_block_mut().clear_marked_text()
     }
 
     pub fn last_non_hidden_ai_block_handle(&self, app: &AppContext) -> Option<ViewHandle<AIBlock>> {

@@ -366,8 +366,9 @@ impl AltScreen {
             .set_marked_text(marked_text, selected_range);
     }
 
-    pub(super) fn clear_marked_text(&mut self) {
-        self.grid_handler.clear_marked_text();
+    /// Returns whether there was marked text to clear.
+    pub(super) fn clear_marked_text(&mut self) -> bool {
+        self.grid_handler.clear_marked_text()
     }
 
     pub fn inferred_bg_color(&self) -> Option<ColorU> {

@@ -1242,6 +1242,32 @@ pub struct Workspace {
     /// orchestration cards' "New API key…" flow. Cloud mode renders the
     /// FTUX view inline and does not use this.
     create_auth_secret_modal: Option<ViewHandle<Modal<AuthSecretFtuxView>>>,
+    /// Last drawn CLI agent session state per terminal view, so session events that change
+    /// nothing on screen do not repaint the window.
+    cli_agent_shown_states: HashMap<EntityId, CLIAgentSessionShownState>,
+}
+
+/// The parts of a CLI agent session that the tabs draw (status, title, latest prompt, rich-status
+/// and plugin badges). Compared raw, so any change to what is drawn from them is seen.
+#[derive(PartialEq)]
+struct CLIAgentSessionShownState {
+    status: crate::terminal::cli_agent_sessions::CLIAgentSessionStatus,
+    query: Option<String>,
+    summary: Option<String>,
+    rich_status: bool,
+    plugin_backed: bool,
+}
+
+impl CLIAgentSessionShownState {
+    fn of(session: &crate::terminal::cli_agent_sessions::CLIAgentSession) -> Self {
+        Self {
+            status: session.status.clone(),
+            query: session.session_context.query.clone(),
+            summary: session.session_context.summary.clone(),
+            rich_status: session.supports_rich_status(),
+            plugin_backed: session.listener.is_some(),
+        }
+    }
 }
 
 impl Workspace {
@@ -3599,6 +3625,7 @@ impl Workspace {
                 Self::build_remove_tab_config_confirmation_dialog(ctx),
             handoff_environment_creation_modal: None,
             create_auth_secret_modal: None,
+            cli_agent_shown_states: HashMap::new(),
         };
 
         ws.configure_new_workspace(workspace_setting, ctx);
@@ -3790,16 +3817,42 @@ impl Workspace {
         event: &CLIAgentSessionsModelEvent,
         ctx: &mut ViewContext<Self>,
     ) {
-        if matches!(
+        if !matches!(
             event,
             CLIAgentSessionsModelEvent::Started { .. }
                 | CLIAgentSessionsModelEvent::StatusChanged { .. }
                 | CLIAgentSessionsModelEvent::Ended { .. }
                 | CLIAgentSessionsModelEvent::SessionUpdated { .. }
-        ) && self.workspace_contains_terminal_view(event.terminal_view_id(), ctx)
-        {
-            ctx.notify();
+        ) {
+            return;
         }
+        let terminal_view_id = event.terminal_view_id();
+        if !self.workspace_contains_terminal_view(terminal_view_id, ctx) {
+            // Not drawn here (closed or moved to another window): drop what we kept for it.
+            self.cli_agent_shown_states.remove(&terminal_view_id);
+            return;
+        }
+
+        let shown = CLIAgentSessionsModel::as_ref(ctx)
+            .session(terminal_view_id)
+            .map(CLIAgentSessionShownState::of);
+        // Every tool call emits SessionUpdated; repaint only if it changed what the tabs draw.
+        // Started, StatusChanged and Ended always repaint, as before.
+        if matches!(event, CLIAgentSessionsModelEvent::SessionUpdated { .. })
+            && shown.is_some()
+            && self.cli_agent_shown_states.get(&terminal_view_id) == shown.as_ref()
+        {
+            return;
+        }
+        match shown {
+            Some(shown) => {
+                self.cli_agent_shown_states.insert(terminal_view_id, shown);
+            }
+            None => {
+                self.cli_agent_shown_states.remove(&terminal_view_id);
+            }
+        }
+        ctx.notify();
     }
 
     /// Handle session settings changes.

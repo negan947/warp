@@ -2956,12 +2956,13 @@ impl Block {
             .set_marked_text(marked_text, selected_range);
     }
 
-    pub(super) fn clear_marked_text(&mut self) {
+    /// Returns whether there was marked text to clear.
+    pub(super) fn clear_marked_text(&mut self) -> bool {
         if self.state != BlockState::Executing {
             log::warn!("Tried to clear marked text on block when block was not executing");
-            return;
+            return false;
         }
-        self.output_grid.clear_marked_text();
+        self.output_grid.clear_marked_text()
     }
 
     pub(super) fn apply_precmd(&mut self, data: PromptMetadata) {

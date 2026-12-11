@@ -796,6 +796,35 @@ lazy_static! {
 /// Interval at which the live command duration counter repaints.
 const LIVE_COMMAND_DURATION_REPAINT_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Each counter repaint rebuilds the whole window's scene. With this on, the counter ticks only in
+/// the active window (it catches up on focus-in) and every 5 s once the command has run a minute.
+/// Set to false to restore the 1 s repaint in every window.
+const LIVE_COMMAND_DURATION_IDLE_SAVING: bool = true;
+
+/// Elapsed time after which the counter slows to `LIVE_COMMAND_DURATION_SLOW_REPAINT_INTERVAL`.
+const LIVE_COMMAND_DURATION_FAST_PHASE_SECS: i64 = 60;
+
+const LIVE_COMMAND_DURATION_SLOW_REPAINT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Each wakeup repaint rebuilds the whole window's scene, even for a background tab. With this on,
+/// output in a terminal view that was not painted in the last frame repaints at most once per
+/// `HIDDEN_TAB_WAKEUP_NOTIFY_INTERVAL`, always with a trailing repaint so the last output is drawn.
+/// Set to false to repaint on every wakeup again.
+const HIDDEN_TAB_WAKEUP_THROTTLE: bool = true;
+
+const HIDDEN_TAB_WAKEUP_NOTIFY_INTERVAL: Duration = Duration::from_millis(500);
+
+/// How a terminal wakeup repaints the view; see `TerminalView::wakeup_repaint`.
+#[derive(Debug, PartialEq, Eq)]
+enum WakeupRepaint {
+    /// On screen (or throttle off): repaint now, as always.
+    Now,
+    /// Off screen: schedule one trailing repaint.
+    Schedule,
+    /// Off screen with a trailing repaint already scheduled; it will draw this output too.
+    AlreadyScheduled,
+}
+
 #[derive(Default)]
 pub struct ControlMasterErrorBannerState {
     /// Whether or not the control master error banner is currently visible to
@@ -2820,6 +2849,13 @@ pub struct TerminalView {
     /// element or the alt screen element depending on which is currently rendered.
     content_element_position_id: String,
 
+    /// Single-frame position saved around the whole rendered view: it is in the last frame's
+    /// position cache only if this view was painted in that frame, i.e. is on screen.
+    on_screen_position_id: String,
+
+    /// Whether a throttled repaint for wakeups while off screen is scheduled.
+    hidden_wakeup_notify_pending: bool,
+
     /// The position ID of the terminal input.
     ///
     /// This is cached, as opposed to read from `Input` on demand, to prevent otherwise-possible
@@ -3853,6 +3889,7 @@ impl TerminalView {
         );
         let terminal_content_element_position_id =
             format!("terminal_content_element_{}", ctx.view_id());
+        let on_screen_position_id = format!("terminal_view_on_screen_{}", ctx.view_id());
 
         let input: ViewHandle<Input> = ctx.add_typed_action_view(|ctx| {
             Input::new(
@@ -4491,6 +4528,8 @@ impl TerminalView {
             ai_context_model,
             window_id,
             content_element_position_id: terminal_content_element_position_id,
+            on_screen_position_id,
+            hidden_wakeup_notify_pending: false,
             input_position_id,
             input_hoverable_handle: Default::default(),
             find_model,
@@ -8201,6 +8240,16 @@ impl TerminalView {
         if window_changed && is_active_window_current_window && ctx.is_self_or_child_focused() {
             self.last_focus_ts = Some(chrono::Local::now().naive_local());
         }
+
+        // The live duration counter does not tick in an inactive window; repaint once on focus-in
+        // so it catches up and restarts its timer.
+        if LIVE_COMMAND_DURATION_IDLE_SAVING
+            && window_changed
+            && is_active_window_current_window
+            && self.model.lock().block_list().active_block().is_executing()
+        {
+            ctx.notify();
+        }
     }
 
     #[cfg(any(test, feature = "integration_tests"))]
@@ -9953,8 +10002,12 @@ impl TerminalView {
         if !FeatureFlag::ImeMarkedText.is_enabled() {
             return;
         }
-        self.model.lock().clear_marked_text();
-        ctx.notify();
+        // Every typed character is followed by a ClearMarkedText; repaint only if IME marked
+        // text was actually shown, otherwise this doubles the scene rebuilds per keystroke.
+        let had_marked_text = self.model.lock().clear_marked_text();
+        if had_marked_text {
+            ctx.notify();
+        }
     }
 
     pub(crate) fn write_to_pty<B: Into<Cow<'static, [u8]>>>(
@@ -10280,12 +10333,53 @@ impl TerminalView {
             model.block_list_mut().update_active_block_height();
         }
         self.maybe_emit_terminal_view_state_changed_for_long_running_block(ctx);
+
+        let on_screen = self.was_on_screen_last_frame(ctx.window_id(), ctx);
+        match Self::wakeup_repaint(
+            HIDDEN_TAB_WAKEUP_THROTTLE,
+            on_screen,
+            self.hidden_wakeup_notify_pending,
+        ) {
+            WakeupRepaint::Now => self.repaint_after_wakeup(ctx),
+            WakeupRepaint::AlreadyScheduled => {}
+            WakeupRepaint::Schedule => {
+                self.hidden_wakeup_notify_pending = true;
+                ctx.spawn(
+                    Timer::after(HIDDEN_TAB_WAKEUP_NOTIFY_INTERVAL),
+                    |me, _, ctx| {
+                        me.hidden_wakeup_notify_pending = false;
+                        me.repaint_after_wakeup(ctx);
+                    },
+                );
+            }
+        }
+    }
+
+    fn repaint_after_wakeup(&mut self, ctx: &mut ViewContext<Self>) {
         self.use_agent_footer.update(ctx, |footer, ctx| {
             footer.notify_and_notify_children(ctx);
         });
 
         // Need to re-render both the alt screen and the blocklist on keypresses.
         ctx.notify();
+    }
+
+    /// Whether this view was painted in its window's last frame (see `on_screen_position_id`).
+    fn was_on_screen_last_frame(&self, window_id: WindowId, app: &AppContext) -> bool {
+        app.element_position_by_id_at_last_frame(window_id, &self.on_screen_position_id)
+            .is_some()
+    }
+
+    /// A view on screen repaints on every wakeup, as before. One that was not painted in the
+    /// last frame (a background tab) repaints at most once per interval, with a trailing repaint.
+    fn wakeup_repaint(throttle: bool, on_screen: bool, pending: bool) -> WakeupRepaint {
+        if !throttle || on_screen {
+            WakeupRepaint::Now
+        } else if pending {
+            WakeupRepaint::AlreadyScheduled
+        } else {
+            WakeupRepaint::Schedule
+        }
     }
 
     /// This function is invoked whenever we detect an SSH ControlMaster error,
@@ -24529,6 +24623,32 @@ impl TerminalView {
             .is_some_and(|block| block.is_executing())
     }
 
+    /// How often the live duration counter of a block repaints, or `None` for no repaint timer.
+    /// Every tick rebuilds the whole window's scene, so in an inactive window the counter waits
+    /// for the next repaint (focus-in triggers one, see `handle_windowing_state_update`).
+    fn live_duration_repaint_interval(
+        model: &TerminalModel,
+        block_index: BlockIndex,
+        is_window_active: bool,
+    ) -> Option<Duration> {
+        if !LIVE_COMMAND_DURATION_IDLE_SAVING {
+            return Some(LIVE_COMMAND_DURATION_REPAINT_INTERVAL);
+        }
+        if !is_window_active {
+            return None;
+        }
+        let elapsed_secs = model
+            .block_list()
+            .block_at(block_index)
+            .and_then(|block| block.elapsed_duration_whole_secs())
+            .map_or(0, |elapsed| elapsed.num_seconds());
+        Some(if elapsed_secs < LIVE_COMMAND_DURATION_FAST_PHASE_SECS {
+            LIVE_COMMAND_DURATION_REPAINT_INTERVAL
+        } else {
+            LIVE_COMMAND_DURATION_SLOW_REPAINT_INTERVAL
+        })
+    }
+
     fn block_start_and_completed_ts(model: &TerminalModel, block_index: BlockIndex) -> String {
         let block = match model.block_list().block_at(block_index) {
             None => return String::new(),
@@ -24909,6 +25029,7 @@ impl TerminalView {
         sessions: &Sessions,
         padding_x: Pixels,
         tool_tip_below_button: bool,
+        is_window_active: bool,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
         let terminal_theme_prompt: ColorU = appearance
@@ -24928,6 +25049,8 @@ impl TerminalView {
         let mut label_row = Flex::row().with_child(prompt);
 
         let is_live = Self::is_block_duration_live(model, index);
+        let live_repaint_interval =
+            Self::live_duration_repaint_interval(model, index, is_window_active);
         if let Some(duration_string) = Self::block_duration_text(model, index) {
             let duration = Text::new_inline(
                 duration_string,
@@ -24940,10 +25063,9 @@ impl TerminalView {
 
             // Wrap in LiveElement to trigger periodic repaints while the command
             // is still running, so the counter updates live.
-            let duration: Box<dyn Element> = if is_live {
-                LiveElement::new(duration, LIVE_COMMAND_DURATION_REPAINT_INTERVAL).finish()
-            } else {
-                duration
+            let duration: Box<dyn Element> = match live_repaint_interval {
+                Some(interval) if is_live => LiveElement::new(duration, interval).finish(),
+                _ => duration,
             };
 
             label_row.add_child(if let Some(state) = mouse_state {
@@ -24984,7 +25106,9 @@ impl TerminalView {
             } else {
                 duration
             });
-        } else if Self::is_block_executing(model, index) {
+        } else if let Some(interval) = live_repaint_interval
+            && Self::is_block_executing(model, index)
+        {
             // Block is executing but less than 1 second has elapsed — no duration
             // text to show yet. Add an invisible LiveElement to kick off the
             // repaint timer so the counter appears as soon as 1s elapses.
@@ -24994,7 +25118,7 @@ impl TerminalView {
                         .with_width(0.)
                         .with_height(0.)
                         .finish(),
-                    LIVE_COMMAND_DURATION_REPAINT_INTERVAL,
+                    interval,
                 )
                 .finish(),
             );
@@ -25363,6 +25487,7 @@ impl TerminalView {
         let theme = appearance.theme();
         let padding_x = self.size_info.padding_x_px;
         let sessions = self.sessions.clone();
+        let window_id = self.window_id;
 
         let inline_banners = self.render_inline_banners(appearance, app, model);
 
@@ -25416,6 +25541,9 @@ impl TerminalView {
             enforce_minimum_contrast,
             appearance,
             Box::new(move |range, label_mouse_states, model, app| {
+                // Read at layout time: a timer repaint re-lays out this cached element without
+                // re-rendering the view, so a value captured at render time would go stale.
+                let is_window_active = app.windows().active_window() == Some(window_id);
                 range
                     .iter()
                     .enumerate()
@@ -25427,6 +25555,7 @@ impl TerminalView {
                             sessions.as_ref(app),
                             padding_x,
                             i == 0,
+                            is_window_active,
                             Appearance::as_ref(app),
                         );
                         // Special-case the last block so there is a reliable way to target it
@@ -29524,7 +29653,7 @@ impl View for TerminalView {
             && self.is_conversation_details_panel_open
             && self.can_show_conversation_details_ui_from_model(&model, app);
 
-        if should_show_panel {
+        let rendered = if should_show_panel {
             Container::new(
                 Flex::row()
                     .with_main_axis_size(warpui::elements::MainAxisSize::Max)
@@ -29537,7 +29666,11 @@ impl View for TerminalView {
             .finish()
         } else {
             final_element
-        }
+        };
+        // Marks this view as painted in the frame (read by the wakeup throttle).
+        SavePosition::new(rendered, &self.on_screen_position_id)
+            .for_single_frame()
+            .finish()
     }
 
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
@@ -29564,6 +29697,17 @@ impl View for TerminalView {
             self.maybe_report_focus_out(ctx);
             ctx.notify();
         }
+    }
+
+    fn on_window_transferred(
+        &mut self,
+        _source_window_id: WindowId,
+        target_window_id: WindowId,
+        _ctx: &mut ViewContext<Self>,
+    ) {
+        // A tab moved to another window keeps this view; the live duration counter compares
+        // `window_id` with the active window, so it must follow the move.
+        self.window_id = target_window_id;
     }
 
     fn keymap_context(&self, app: &AppContext) -> warpui::keymap::Context {

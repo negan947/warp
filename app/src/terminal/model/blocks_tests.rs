@@ -2677,3 +2677,44 @@ fn agent_transcript_navigable_items_include_prompts_and_user_shell_blocks() {
         ]
     );
 }
+
+#[test]
+fn test_empty_rich_content_height_update_rebuilds_only_after_a_block_mutation() {
+    let mut block_list =
+        new_bootstrapped_block_list(None, None, ChannelEventListener::new_for_test());
+    let block_index = insert_block(&mut block_list, "foo\nbar\nbazz\n", "foo\nbar\nbazz\n");
+    let no_changes = std::collections::HashMap::new();
+
+    block_list.update_rich_content_heights(&no_changes);
+    assert!(!block_list.block_heights_maybe_stale);
+    let height_before = block_list.block_heights.summary().height;
+
+    // Idle frame: nothing measured and no block mutated, so the tree stays as it was.
+    block_list.update_rich_content_heights(&no_changes);
+    assert!(!block_list.block_heights_maybe_stale);
+    assert!(approx_eq!(
+        Lines,
+        block_list.block_heights.summary().height,
+        height_before
+    ));
+
+    // A caller changes a block's height through a public accessor without touching the sumtree
+    // (as the harness session header does); the next empty update must still pick it up.
+    block_list
+        .block_at_mut(block_index)
+        .expect("inserted block exists")
+        .set_should_hide_command_grid(true);
+    assert!(block_list.block_heights_maybe_stale);
+    block_list.update_rich_content_heights(&no_changes);
+    assert!(!block_list.block_heights_maybe_stale);
+    let height_after = block_list.block_heights.summary().height;
+    assert!(!approx_eq!(Lines, height_before, height_after));
+
+    // The result matches a forced full rebuild.
+    block_list.update_blocks_and_sumtree(None, None, |_| {}, |_| {});
+    assert!(approx_eq!(
+        Lines,
+        block_list.block_heights.summary().height,
+        height_after
+    ));
+}

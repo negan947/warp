@@ -11021,3 +11021,30 @@ fn visible_bootstrap_block_leaves_focus_on_tab_group_rename_editor() {
         }));
     });
 }
+
+#[test]
+fn test_wakeup_repaint_throttles_only_views_off_screen() {
+    // On screen: every wakeup repaints at once, exactly as before.
+    assert_eq!(
+        TerminalView::wakeup_repaint(true, true, false),
+        WakeupRepaint::Now
+    );
+    assert_eq!(
+        TerminalView::wakeup_repaint(true, true, true),
+        WakeupRepaint::Now
+    );
+    // Off screen: the first wakeup schedules the trailing repaint; later ones ride on it.
+    assert_eq!(
+        TerminalView::wakeup_repaint(true, false, false),
+        WakeupRepaint::Schedule
+    );
+    assert_eq!(
+        TerminalView::wakeup_repaint(true, false, true),
+        WakeupRepaint::AlreadyScheduled
+    );
+    // Switch off: always repaint at once.
+    assert_eq!(
+        TerminalView::wakeup_repaint(false, false, true),
+        WakeupRepaint::Now
+    );
+}

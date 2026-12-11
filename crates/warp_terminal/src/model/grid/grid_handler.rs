@@ -2741,8 +2741,9 @@ impl GridHandler {
         self.marked_text = Some(marked_text.to_string())
     }
 
-    pub fn clear_marked_text(&mut self) {
-        self.marked_text = None;
+    /// Returns whether there was marked text to clear.
+    pub fn clear_marked_text(&mut self) -> bool {
+        self.marked_text.take().is_some()
     }
 
     pub fn marked_text(&self) -> Option<&str> {

@@ -713,8 +713,9 @@ impl BlockGrid {
             .set_marked_text(marked_text, selected_range);
     }
 
-    pub fn clear_marked_text(&mut self) {
-        self.grid_handler.clear_marked_text();
+    /// Returns whether there was marked text to clear.
+    pub fn clear_marked_text(&mut self) -> bool {
+        self.grid_handler.clear_marked_text()
     }
 }
 
