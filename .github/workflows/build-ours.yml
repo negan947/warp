@@ -32,6 +32,9 @@ jobs:
           choco install protoc --no-progress -y
           cmake --version
           protoc --version
+      - name: Tests of what this fork changed
+        shell: pwsh
+        run: cargo test --release -p repo_metadata --lib ignore
       - name: Build release
         shell: pwsh
         run: cargo build --release --bin warp-oss --features release_bundle,gui
@@ -52,4 +55,11 @@ jobs:
           path: |
             target/release/warp-oss.exe
             target/release/*.dll
+          retention-days: 14
+      # The names behind the addresses: without them a freeze recording of this build cannot be read.
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: warn
+          name: warp-oss-symbols
+          path: target/release/warp_oss.pdb
           retention-days: 14

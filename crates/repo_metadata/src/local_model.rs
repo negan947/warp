@@ -44,6 +44,7 @@ use warp_util::standardized_path::StandardizedPath;
 
 #[cfg(feature = "local_fs")]
 use crate::entry::LAZY_LOAD_FILE_LIMIT;
+use crate::entry::is_path_ignored;
 use crate::entry::{
     BudgetExceededBehavior, BuildTreeError, BuildTreeOptions, Entry, FileId, IgnoredPathStrategy,
     matches_force_included_path,
@@ -53,7 +54,7 @@ use crate::standing_queries::{
     StandingQueryDefinitions, StandingQueryResults, StandingQueryResultsDelta,
 };
 use crate::telemetry::RepoMetadataTelemetryEvent;
-use crate::{RepoMetadataError, gitignores_for_directory, matches_gitignores};
+use crate::{RepoMetadataError, gitignores_for_directory};
 cfg_if::cfg_if! {
     if #[cfg(feature = "local_fs")] {
         use notify_debouncer_full::notify::RecursiveMode;
@@ -1815,8 +1816,7 @@ impl LocalRepoMetadataModel {
         }
 
         // Check if path matches any gitignore patterns
-        let is_dir = path.is_dir();
-        matches_gitignores(path, is_dir, gitignores, true)
+        is_path_ignored(path, gitignores, || path.is_dir())
     }
 
     /// Fully indexes a local directory after registering it with the directory watcher.

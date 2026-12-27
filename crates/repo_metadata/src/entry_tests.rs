@@ -1,10 +1,11 @@
 use std::fs;
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 
 use ignore::gitignore::Gitignore;
 
-use super::{Entry, IgnoredPathStrategy, matches_gitignores};
+use super::{Entry, IgnoredPathStrategy, is_path_ignored, matches_gitignores};
 #[cfg(unix)]
 use crate::StandingQueryContent;
 use crate::{StandingQueryDefinitions, StandingQueryResults};
@@ -1317,4 +1318,37 @@ fn build_tree_fail_fast_succeeds_within_budget() {
         super::BudgetExceededBehavior::FailFast,
     ));
     assert!(result.is_ok(), "FailFast must succeed when within budget");
+}
+
+#[test]
+fn is_path_ignored_asks_for_the_file_type_only_when_the_patterns_need_it() {
+    let root = Path::new(if cfg!(windows) { r"C:\repo" } else { "/repo" });
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+    for line in ["/runtime/", "*.log", "cache/", "!keep.log"] {
+        builder.add_line(None, line).unwrap();
+    }
+    let gitignores = vec![std::sync::Arc::new(builder.build().unwrap())];
+    let never = || -> bool { panic!("the file system was asked") };
+
+    // Below an ignored directory, by name, and not ignored at all: no stat.
+    assert!(is_path_ignored(
+        &root.join("runtime").join("a").join("b.txt"),
+        &gitignores,
+        never
+    ));
+    assert!(is_path_ignored(
+        &root.join("src").join("x.log"),
+        &gitignores,
+        never
+    ));
+    assert!(!is_path_ignored(
+        &root.join("src").join("main.rs"),
+        &gitignores,
+        never
+    ));
+    assert!(!is_path_ignored(&root.join("keep.log"), &gitignores, never));
+
+    // `cache/` ignores only a directory of that name.
+    assert!(is_path_ignored(&root.join("cache"), &gitignores, || true));
+    assert!(!is_path_ignored(&root.join("cache"), &gitignores, || false));
 }

@@ -795,6 +795,12 @@ impl Window {
 
         let window_size = inner.physical_size().to_vec2f();
 
+        // A minimized window has no size. Its surface stays as it is, so a restore to the same size does not have to
+        // rebuild it.
+        if window_size.x() <= 0. || window_size.y() <= 0. {
+            return Ok(());
+        }
+
         let Some(RenderingResources { resources, .. }) = inner.rendering_resources.as_mut() else {
             return Ok(());
         };
@@ -961,8 +967,14 @@ impl Window {
         };
 
         // Force a recreation of the swap chain, in case it became outdated by
-        // the resize.
-        inner.surface_requires_reconfiguration = true;
+        // the resize. Not on Windows: a rebuild there waits for the GPU on the UI
+        // thread, for seconds on a busy one, and Windows also sends this event when
+        // the size is the same (minimize and restore). A new size is seen in
+        // `update_size_if_needed`, and a swap chain that did become outdated is
+        // recreated in `Resources::get_surface_texture`.
+        if !cfg!(windows) {
+            inner.surface_requires_reconfiguration = true;
+        }
     }
 
     /// This method updates window state derived from the cursor position. It keeps track of

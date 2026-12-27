@@ -21,7 +21,7 @@ use crate::watcher::TaskQueue;
 use crate::{RepoMetadataError, RepositoryUpdate};
 #[cfg(feature = "local_fs")]
 use crate::{
-    entry::{matches_gitignores, should_ignore_git_path},
+    entry::{is_path_ignored, should_ignore_git_path},
     gitignores_for_directory,
 };
 
@@ -565,8 +565,7 @@ impl Repository {
         }
 
         // Check if path matches gitignore patterns
-        let is_dir = path.is_dir();
-        matches_gitignores(path, is_dir, &self.gitignores, true)
+        is_path_ignored(path, &self.gitignores, || path.is_dir())
     }
 }
 

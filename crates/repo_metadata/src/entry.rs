@@ -764,6 +764,24 @@ pub(crate) fn matches_force_included_path(path: &Path, force_included_paths: &[P
 /// For example, if the directory `/target` is ignored:
 /// - If `check_ancestors` is true, then `/target/debug` will match.
 /// - If `check_ancestors` is false, then `/target/debug` will not match.
+/// Whether `gitignores` ignore `path`, asking `is_dir` only when the answer depends on it.
+///
+/// File events are checked on the UI thread, one by one. A stat per event froze the window for seconds whenever a
+/// build or a test run wrote thousands of files below an ignored directory. For those, and for nearly every other
+/// path, the patterns give the same answer for a file and for a directory, so no stat is needed.
+pub fn is_path_ignored(
+    path: &Path,
+    gitignores: &[Arc<Gitignore>],
+    is_dir: impl FnOnce() -> bool,
+) -> bool {
+    let as_file = matches_gitignores(path, false, gitignores, true);
+    let as_dir = matches_gitignores(path, true, gitignores, true);
+    if as_file == as_dir {
+        return as_file;
+    }
+    if is_dir() { as_dir } else { as_file }
+}
+
 pub fn matches_gitignores(
     path: &Path,
     is_dir: bool,
@@ -1029,12 +1047,7 @@ pub fn should_watch_repo_directory(
         return should_watch_directory_in_git_path(path);
     }
 
-    !matches_gitignores(
-        path,
-        path.is_dir(),
-        gitignores,
-        /* check_ancestors */ true,
-    )
+    !is_path_ignored(path, gitignores, || path.is_dir())
 }
 
 /// Returns whether `path` is a symlink or is below one.

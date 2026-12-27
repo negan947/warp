@@ -43,8 +43,11 @@ pub enum SystemInfoEvent {
 }
 
 pub struct SystemInfo {
-    /// A structure we can use to efficiently query system information.
-    system: sysinfo::System,
+    /// What the last refresh read about the current process.
+    usage: ProcessUsage,
+    /// The process table, filled on demand by [`Self::refresh_all_processes`].
+    #[cfg_attr(not(windows), allow(dead_code))]
+    all_processes: sysinfo::System,
     /// Whether or not we've already emitted an event due to high memory usage.
     has_emitted_memory_warning_event: bool,
     /// Set to the memory footprint that crossed `MEMORY_USAGE_WARNING_THRESHOLD_BYTES` on the
@@ -59,6 +62,30 @@ pub struct SystemInfo {
     long_os_version: Option<String>,
 }
 
+/// Memory and CPU of the current process at the last refresh.
+#[derive(Clone, Copy, Default)]
+struct ProcessUsage {
+    memory_bytes: u64,
+    cpu_percent: f32,
+}
+
+impl ProcessUsage {
+    /// Refreshes `system` and reads the current process. On Windows this lists every process of the machine, which can
+    /// take long on a busy one, so it does not belong on the UI thread.
+    fn read(system: &mut sysinfo::System) -> Option<Self> {
+        let pid = SystemInfo::current_pid();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            false, /* refresh_dead_processes */
+            SystemInfo::refresh_kind(),
+        );
+        system.process(pid).map(|process| Self {
+            memory_bytes: process.memory(),
+            cpu_percent: process.cpu_usage(),
+        })
+    }
+}
+
 impl SystemInfo {
     /// Creates a new [`SystemInfo`] model and begins periodic fetching of
     /// system information.
@@ -66,8 +93,15 @@ impl SystemInfo {
     /// Currently only retrieves and exposes memory usage information for the
     /// current process.
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
-        let mut me = Self {
-            system: sysinfo::System::new(),
+        // Initialize the underlying system info.  This is necessary in order
+        // for our first read of CPU stats to be accurate, as they are computed
+        // as a delta between the previous refresh and now.
+        let mut system = sysinfo::System::new();
+        let usage = ProcessUsage::read(&mut system).unwrap_or_default();
+
+        let me = Self {
+            usage,
+            all_processes: sysinfo::System::new(),
             has_emitted_memory_warning_event: false,
             pending_excessive_memory_footprint_bytes: None,
             stats: Default::default(),
@@ -75,18 +109,9 @@ impl SystemInfo {
             long_os_version: sysinfo::System::long_os_version(),
         };
 
-        // Initialize the underlying system info.  This is necessary in order
-        // for our first read of CPU stats to be accurate, as they are computed
-        // as a delta between the previous refresh and now.
-        me.system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[Self::current_pid()]),
-            false, /* refresh_dead_processes */
-            Self::refresh_kind(),
-        );
-
         // If we're doing automated heap usage tracking, set up periodic
         // refreshes of the memory usage data.
-        Self::schedule_refresh(ctx);
+        Self::schedule_refresh(system, ctx);
 
         me
     }
@@ -98,11 +123,7 @@ impl SystemInfo {
     /// Returns the amount of memory being used by the current process, in
     /// bytes.
     pub fn used_memory(&self) -> Byte {
-        self.system
-            .process(Self::current_pid())
-            .expect("current process should exist")
-            .memory()
-            .into()
+        self.usage.memory_bytes.into()
     }
 
     /// Returns the full memory footprint of the current process, in bytes.
@@ -119,36 +140,31 @@ impl SystemInfo {
     /// If one CPU core is utilized at 100%, this will return 1.  It may return
     /// a value >1 on multi-core machines.
     pub fn cpu_usage(&self) -> f32 {
-        let total_usage = self
-            .system
-            .process(Self::current_pid())
-            .expect("current process should exist")
-            .cpu_usage();
-        total_usage / 100.
+        self.usage.cpu_percent / 100.
     }
 
     pub fn long_os_version(&self) -> Option<&str> {
         self.long_os_version.as_deref()
     }
 
-    fn schedule_refresh(ctx: &mut ModelContext<Self>) {
+    fn schedule_refresh(mut system: sysinfo::System, ctx: &mut ModelContext<Self>) {
         ctx.spawn(
-            async {
+            async move {
                 warpui::r#async::Timer::after(REFRESH_INTERVAL).await;
+                let usage = ProcessUsage::read(&mut system);
+                (system, usage)
             },
-            |me, _, ctx| {
+            |me, (system, usage), ctx| {
+                if let Some(usage) = usage {
+                    me.usage = usage;
+                }
                 me.refresh(ctx);
-                Self::schedule_refresh(ctx);
+                Self::schedule_refresh(system, ctx);
             },
         );
     }
 
     fn refresh(&mut self, ctx: &mut ModelContext<Self>) {
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[Self::current_pid()]),
-            false, /* refresh_dead_processes */
-            Self::refresh_kind(),
-        );
         ctx.emit(SystemInfoEvent::Refreshed);
 
         // Add resource usage information to our circular buffer.
@@ -275,7 +291,7 @@ impl SystemInfo {
 
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn refresh_all_processes(&mut self) {
-        self.system.refresh_processes_specifics(
+        self.all_processes.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true, /* remove_dead_processes */
             Self::all_processes_refresh_kind(),
@@ -287,7 +303,7 @@ impl SystemInfo {
         &'a self,
         name: &'a str,
     ) -> impl Iterator<Item = &'a sysinfo::Process> {
-        self.system.processes_by_name(OsStr::new(name))
+        self.all_processes.processes_by_name(OsStr::new(name))
     }
 }
 
