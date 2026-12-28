@@ -1050,6 +1050,29 @@ pub fn should_watch_repo_directory(
     !is_path_ignored(path, gitignores, || path.is_dir())
 }
 
+/// Whether an event for `path` goes on to the UI thread.
+///
+/// The descend predicate keeps ignored directories out only where watches are registered one
+/// directory at a time. Windows watches the whole tree with one handle and never asks it, so every
+/// file written below `node_modules` or a build output reached the UI thread. The rule is the same
+/// here: an event passes when the directory that holds `path` would be watched.
+pub fn should_emit_repo_event(
+    path: &Path,
+    repo_root: &Path,
+    gitignores: &[Arc<Gitignore>],
+    force_included_paths: &[PathBuf],
+) -> bool {
+    if is_git_internal_path(path) {
+        return !should_ignore_git_path(path);
+    }
+    let Some(directory) = path.parent() else {
+        return true;
+    };
+    directory == repo_root
+        || !is_path_ignored(directory, gitignores, || true)
+        || matches_force_included_path(directory, force_included_paths)
+}
+
 /// Returns whether `path` is a symlink or is below one.
 ///
 /// The recursive watcher requires this check to be monotonic: if a symlinked
@@ -1071,7 +1094,8 @@ fn is_within_symlink(path: &Path, repo_root: &Path) -> bool {
 
 /// Returns the [`WatchFilter`] used by repository file watchers.
 ///
-/// Emit predicate: forwards events for everything outside `.git/` plus the
+/// Emit predicate: see [`should_emit_repo_event`]. Forwards events for
+/// everything outside `.git/` and ignored directories, plus the
 /// allowlisted files inside `.git/` (HEAD, refs/heads/*, index.lock,
 /// config, config.worktree, refs/remotes/<r>/*, and worktree equivalents).
 /// Gitignored files that live directly in a watched (non-ignored) directory
@@ -1095,13 +1119,18 @@ pub fn repo_watch_filter(
     gitignores: Vec<Arc<Gitignore>>,
     force_included_paths: Vec<PathBuf>,
 ) -> WatchFilter {
+    let should_emit = {
+        let repo_root = repo_root.clone();
+        let gitignores = gitignores.clone();
+        let force_included_paths = force_included_paths.clone();
+        move |path: &Path| {
+            should_emit_repo_event(path, &repo_root, &gitignores, &force_included_paths)
+        }
+    };
     let should_watch = move |path: &Path| {
         should_watch_repo_directory(path, &repo_root, &gitignores, &force_included_paths)
     };
-    WatchFilter::with_filter(
-        Arc::new(should_watch),
-        Arc::new(|path: &Path| !should_ignore_git_path(path)),
-    )
+    WatchFilter::with_filter(Arc::new(should_watch), Arc::new(should_emit))
 }
 
 /// Determines whether a file should be parsed by a treesitter query. For now the main criteria is it shouldn't

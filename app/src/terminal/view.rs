@@ -8335,6 +8335,14 @@ impl TerminalView {
     }
 
     pub fn active_session_path_if_local<C: ModelAsRef>(&self, ctx: &C) -> Option<PathBuf> {
+        // Checking if the pwd from the active session actually exists
+        // and if not (ie. directory was removed) - return None.
+        self.active_session_path_unchecked(ctx)
+            .filter(|path| path.is_dir())
+    }
+
+    /// The active local session's CWD as the shell reported it, without asking the disk.
+    fn active_session_path_unchecked<C: ModelAsRef>(&self, ctx: &C) -> Option<PathBuf> {
         if self.active_session_is_local(ctx) == Some(true) {
             self.active_block_metadata
                 .as_ref()
@@ -8350,12 +8358,24 @@ impl TerminalView {
                                 .and_then(|data| data.maybe_convert_absolute_path(cwd))
                         })
                 })
-                // Checking if the pwd from the active session actually exists
-                // and if not (ie. directory was removed) - return None.
-                .filter(|path| path.is_dir())
         } else {
             None
         }
+    }
+
+    /// [`Self::canonical_session_pwd_if_local`] for code that runs at every frame: a CWD that was already resolved
+    /// comes from memory, also when the directory was removed since. The disk is asked once per new CWD.
+    pub fn canonical_session_pwd_for_drawing<C: ModelAsRef>(
+        &self,
+        ctx: &C,
+    ) -> Option<CanonicalizedPath> {
+        let path = self.active_session_path_unchecked(ctx)?;
+        if let Some(cached) = self.canonical_session_pwd_cache.borrow().as_ref()
+            && cached.path == path
+        {
+            return Some(cached.canonical.clone());
+        }
+        self.canonical_session_pwd_if_local(ctx)
     }
 
     /// Returns the active local session's CWD, canonicalized via `dunce::canonicalize` to resolve

@@ -63,3 +63,23 @@ jobs:
           name: warp-oss-symbols
           path: target/release/warp_oss.pdb
           retention-days: 14
+  # Beside the build, so it does not make it wait: the parts of the app itself that this fork changed.
+  app-tests:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          key: app-tests
+      - name: protoc
+        shell: pwsh
+        run: choco install protoc --no-progress -y
+      - name: Skill watcher tests
+        shell: pwsh
+        run: cargo test -p warp --lib file_watchers

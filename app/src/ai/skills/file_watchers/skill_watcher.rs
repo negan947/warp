@@ -558,7 +558,11 @@ impl SkillWatcher {
     ) {
         let skill_file_path = if is_skill_file(path) {
             Some(path.to_path_buf())
-        } else if path.is_symlink() && path.is_dir() && path.join("SKILL.md").exists() {
+        } else if is_skill_file(&path.join("SKILL.md"))
+            && path.is_symlink()
+            && path.is_dir()
+            && path.join("SKILL.md").exists()
+        {
             Some(path.join("SKILL.md"))
         } else {
             None
@@ -628,7 +632,8 @@ impl SkillWatcher {
                         }
                     },
                 );
-            } else if target_file.path.is_symlink()
+            } else if is_skill_file(&target_file.path.join("SKILL.md"))
+                && target_file.path.is_symlink()
                 && target_file.path.is_dir()
                 && target_file.path.join("SKILL.md").exists()
             {

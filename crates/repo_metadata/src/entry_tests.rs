@@ -1,6 +1,6 @@
 use std::fs;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ignore::gitignore::Gitignore;
@@ -190,6 +190,31 @@ fn gitignore_rooted(root: &std::path::Path, content: &str) -> Arc<Gitignore> {
     fs::write(root.join(".gitignore"), content).unwrap();
     let (gitignore, _) = Gitignore::new(root.join(".gitignore"));
     Arc::new(gitignore)
+}
+
+/// Windows never asks the descend predicate, so the emit predicate has to stop the same files.
+#[test]
+fn events_below_a_gitignored_directory_are_not_emitted() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp_dir.path()).unwrap();
+    let gitignores = vec![gitignore_rooted(&root, "node_modules/\n.claude/\n*.log\n")];
+    let forced = vec![PathBuf::from(".claude").join("skills")];
+    let emits = |path: &str| {
+        super::should_emit_repo_event(&root.join(path), &root, &gitignores, &forced)
+    };
+
+    assert!(!emits("node_modules/a/index.js"));
+    assert!(!emits("node_modules/a"));
+    // Files directly in a watched directory still pass, ignored or not, and so does the ignored directory itself.
+    assert!(emits("node_modules"));
+    assert!(emits("run.log"));
+    assert!(emits("src/main.rs"));
+    // Project skills below an ignored directory keep working.
+    assert!(emits(".claude/skills/deploy/SKILL.md"));
+    assert!(!emits(".claude/runtime/uat/1.json"));
+    // The git allowlist is unchanged.
+    assert!(emits(".git/HEAD"));
+    assert!(!emits(".git/objects/ab/cd"));
 }
 
 #[test]

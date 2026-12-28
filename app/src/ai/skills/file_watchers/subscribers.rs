@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::pin::Pin;
 
 use ai::skills::{ParsedSkill, SKILL_PROVIDER_DEFINITIONS, read_skills};
@@ -86,6 +87,42 @@ impl RepositorySubscriber for SymlinkSkillSubscriber {
     }
 }
 
+/// Every provider keeps its skills below a directory with this name.
+const SKILLS_DIRECTORY: &str = "skills";
+
+fn is_below_skills_directory(path: &Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == SKILLS_DIRECTORY)
+}
+
+/// The part of `update` that can concern a skill, by path alone.
+///
+/// `~/.claude` is watched for `~/.claude/skills`, but agents write their transcripts and state there all the time.
+/// Those must not reach the `SkillWatcher`, which looks at each path on disk, on the UI thread.
+fn skill_changes(update: &RepositoryUpdate) -> RepositoryUpdate {
+    let keep = |files: &std::collections::HashSet<repo_metadata::TargetFile>| {
+        files
+            .iter()
+            .filter(|file| is_below_skills_directory(&file.path))
+            .cloned()
+            .collect()
+    };
+    RepositoryUpdate {
+        added: keep(&update.added),
+        modified: keep(&update.modified),
+        deleted: keep(&update.deleted),
+        moved: update
+            .moved
+            .iter()
+            .filter(|(to, from)| {
+                is_below_skills_directory(&to.path) || is_below_skills_directory(&from.path)
+            })
+            .map(|(to, from)| (to.clone(), from.clone()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
 /// A repository subscriber for home skills directories that forwards file change events to [`SkillManager`].
 pub struct HomeSkillSubscriber {
     pub message_tx: Sender<SkillRepositoryMessage>,
@@ -128,8 +165,11 @@ impl RepositorySubscriber for HomeSkillSubscriber {
         update: &RepositoryUpdate,
         _ctx: &mut ModelContext<Repository>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        let update = skill_changes(update);
+        if update.is_empty() {
+            return Box::pin(async {});
+        }
         let tx = self.message_tx.clone();
-        let update = update.clone();
 
         Box::pin(async move {
             let _ = tx
@@ -138,3 +178,7 @@ impl RepositorySubscriber for HomeSkillSubscriber {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "subscribers_tests.rs"]
+mod tests;

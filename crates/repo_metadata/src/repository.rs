@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 #[cfg(feature = "local_fs")]
 use std::path::{Component, Path, PathBuf};
@@ -18,7 +18,7 @@ use warpui_core::{Entity, ModelContext, ModelHandle};
 #[cfg(feature = "local_fs")]
 use crate::watcher::DirectoryWatcher;
 use crate::watcher::TaskQueue;
-use crate::{RepoMetadataError, RepositoryUpdate};
+use crate::{RepoMetadataError, RepositoryUpdate, TargetFile};
 #[cfg(feature = "local_fs")]
 use crate::{
     entry::{is_path_ignored, should_ignore_git_path},
@@ -614,6 +614,11 @@ fn merge_repository_updates(acc: &mut RepositoryUpdate, incoming: &RepositoryUpd
     }
 
     // 4) Deletes last
+    let move_sources: HashSet<TargetFile> = if incoming.deleted.is_empty() {
+        HashSet::new()
+    } else {
+        acc.moved.values().cloned().collect()
+    };
     for p in &incoming.deleted {
         // Added then removed within window => cancel
         if acc.added.remove(p) {
@@ -628,8 +633,7 @@ fn merge_repository_updates(acc: &mut RepositoryUpdate, incoming: &RepositoryUpd
             continue;
         }
         // Deleting the source of a recorded move is redundant; move already implies source removal
-        let is_from_of_some_move = acc.moved.values().any(|f| f == p);
-        if is_from_of_some_move {
+        if move_sources.contains(p) {
             continue;
         }
         acc.deleted.insert(p.clone());

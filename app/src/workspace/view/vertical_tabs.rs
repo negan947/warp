@@ -5772,7 +5772,7 @@ fn compute_tab_group_color_mode(
                 Some(tv) => {
                     // Terminal pane: determine color from CWD.
                     tv.as_ref(app)
-                        .canonical_session_pwd_if_local(app)
+                        .canonical_session_pwd_for_drawing(app)
                         .and_then(|cwd| {
                             dir_colors
                                 .color_for_directory(cwd.as_path())
