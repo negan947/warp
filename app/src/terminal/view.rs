@@ -8344,7 +8344,7 @@ impl TerminalView {
         // Checking if the pwd from the active session actually exists
         // and if not (ie. directory was removed) - return None.
         self.active_session_path_unchecked(ctx)
-            .filter(|path| path.is_dir())
+            .filter(|path| warp_util::recent_disk::is_dir(path))
     }
 
     /// The active local session's CWD as the shell reported it, without asking the disk.

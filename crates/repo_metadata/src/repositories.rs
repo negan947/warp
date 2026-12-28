@@ -228,7 +228,8 @@ impl DetectedRepositories {
     pub fn get_root_for_path(&self, path: &LocalOrRemotePath) -> Option<LocalOrRemotePath> {
         match path {
             LocalOrRemotePath::Local(local_path) => {
-                let std_path = StandardizedPath::from_local_canonicalized(local_path).ok()?;
+                let std_path =
+                    StandardizedPath::from_local_canonicalized_recently(local_path).ok()?;
                 self.find_local_repository_root(&std_path)
             }
             LocalOrRemotePath::Remote(remote_path) => self.find_remote_repository_root(remote_path),

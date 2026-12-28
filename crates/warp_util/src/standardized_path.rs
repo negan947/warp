@@ -101,7 +101,17 @@ impl StandardizedPath {
     /// equivalent of `CanonicalizedPath::try_from`.
     /// Use at shell boundaries when receiving paths from the OS.
     pub fn from_local_canonicalized(path: &Path) -> io::Result<Self> {
-        let canonical = dunce::canonicalize(path)?;
+        Self::from_canonical(dunce::canonicalize(path)?)
+    }
+
+    /// [`Self::from_local_canonicalized`] for code that runs while the window is drawn: the
+    /// canonical form may be a few seconds old. See [`crate::recent_disk`].
+    pub fn from_local_canonicalized_recently(path: &Path) -> io::Result<Self> {
+        let canonical = crate::recent_disk::canonicalize(path).ok_or(io::ErrorKind::NotFound)?;
+        Self::from_canonical(canonical)
+    }
+
+    fn from_canonical(canonical: std::path::PathBuf) -> io::Result<Self> {
         // dunce::simplified strips the UNC prefix when safe.
         let simplified = dunce::simplified(&canonical);
         let path_str = simplified.to_str().ok_or_else(|| {

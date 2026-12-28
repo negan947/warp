@@ -4,6 +4,7 @@ mod autotracking;
 mod entity;
 mod model;
 mod spawn;
+pub mod stall_log;
 mod view;
 mod window;
 

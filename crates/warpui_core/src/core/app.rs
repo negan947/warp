@@ -33,7 +33,7 @@ use crate::assets::AssetProvider;
 use crate::assets::asset_cache::{AssetCache, AssetHandle, AssetSource, AssetState};
 use crate::r#async::executor::{self, Background, Foreground, ForegroundTask};
 use crate::r#async::{FutureId, SpawnableOutput, Timer, block_on};
-use crate::core::{ActionType, StoredView, Window};
+use crate::core::{ActionType, StoredView, Window, stall_log};
 use crate::event::KeyState;
 use crate::fonts::{self, ExternalFontFamily, FallbackFontModel, RequestedFallbackFontSource};
 use crate::image_cache::{self, ImageCache};
@@ -3468,9 +3468,20 @@ impl AppContext {
         if !self.flushing_effects && self.pending_flushes == 0 {
             self.flushing_effects = true;
 
+            let watch = stall_log::Watch::start();
             self.remove_dropped_items();
+            watch.done("dropped items", String::new);
 
             while let Some(effect) = self.pending_effects.pop_front() {
+                let (kind, entity) = match &effect {
+                    Effect::Event { entity_id, .. } => ("event", Some(*entity_id)),
+                    Effect::ModelNotification { model_id } => ("model changed", Some(*model_id)),
+                    Effect::ViewNotification { view_id, .. } => ("view changed", Some(*view_id)),
+                    Effect::Focus { .. } => ("focus", None),
+                    Effect::TypedAction { .. } => ("action", None),
+                    Effect::GlobalAction { name, .. } => (*name, None),
+                };
+                let watch = stall_log::Watch::start();
                 match effect {
                     Effect::Event { entity_id, payload } => self.emit_event(entity_id, payload),
                     Effect::ModelNotification { model_id } => self.notify_model_observers(model_id),
@@ -3495,12 +3506,19 @@ impl AppContext {
                         self.dispatch_global_action_internal(name, location, arg.as_ref());
                     }
                 }
+                watch.done(kind, || {
+                    entity
+                        .and_then(|id| self.models.get(&id))
+                        .map_or_else(String::new, |model| model.type_name().to_owned())
+                });
 
                 self.remove_dropped_items();
             }
 
             self.flushing_effects = false;
+            let watch = stall_log::Watch::start();
             self.update_windows();
+            watch.done("window update", String::new);
         }
     }
 
@@ -4379,7 +4397,9 @@ impl AppContext {
         match task_callback {
             TaskCallback::ModelFromFuture { model_id, callback } => {
                 if let Some(mut model) = self.models.remove(&model_id) {
+                    let watch = stall_log::Watch::start();
                     callback(model.as_any_mut(), output, self, model_id);
+                    watch.done("model task", || model.type_name().to_owned());
                     self.models.insert(model_id, model);
                 }
                 self.task_done(task_id);
@@ -4390,7 +4410,9 @@ impl AppContext {
                 on_done,
             } => {
                 if let Some(mut model) = self.models.remove(&model_id) {
+                    let watch = stall_log::Watch::start();
                     on_item(model.as_any_mut(), output, self, model_id);
+                    watch.done("model stream", || model.type_name().to_owned());
                     self.models.insert(model_id, model);
                 } else {
                     result = Err(anyhow!(
@@ -4419,7 +4441,9 @@ impl AppContext {
                     .get_mut(&window_id)
                     .and_then(|w| w.views.remove(&view_id))
                 {
+                    let watch = stall_log::Watch::start();
                     callback(view.as_any_mut(), output, self, window_id, view_id);
+                    watch.done("view task", || view.ui_name().to_owned());
                     self.windows
                         .get_mut(&window_id)
                         .ok_or_else(|| anyhow!("Unable to retrieve window for view"))?
@@ -4441,7 +4465,9 @@ impl AppContext {
                         .get_mut(&current_window_id)
                         .and_then(|w| w.views.remove(&view_id))
                     {
+                        let watch = stall_log::Watch::start();
                         on_item(view.as_any_mut(), output, self, current_window_id, view_id);
+                        watch.done("view stream", || view.ui_name().to_owned());
                         self.windows
                             .get_mut(&current_window_id)
                             .ok_or_else(|| anyhow!("Unable to retrieve window for view"))?

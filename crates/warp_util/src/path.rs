@@ -475,10 +475,8 @@ pub fn convert_msys2_to_windows_native_path(
     let pathbuf =
         PathBuf::try_from(windows_path).map_err(MSYS2PathConversionError::CouldNotConvertToPath)?;
     // Many directories are symlinks into the underlying file-system location in Windows.
-    match std::fs::read_link(&pathbuf) {
-        Ok(linked_file) => Ok(linked_file),
-        Err(_) => Ok(pathbuf),
-    }
+    // Asked for every tab at every frame, so the answer may be a few seconds old.
+    Ok(crate::recent_disk::read_link(&pathbuf).unwrap_or(pathbuf))
 }
 
 #[derive(Error, Debug)]

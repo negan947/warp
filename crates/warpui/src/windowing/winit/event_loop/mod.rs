@@ -536,8 +536,25 @@ impl EventLoop {
         }
     }
 
-    /// Handles a single [`winit::event::Event`].
+    /// Handles a single [`winit::event::Event`], and names it in the stall log when it took long.
     pub fn handle_event(&mut self, evt: Event<CustomEvent>, window_target: &ActiveEventLoop) {
+        let kind = match &evt {
+            Event::UserEvent(CustomEvent::RunTask(_)) => "whole task",
+            Event::UserEvent(CustomEvent::UpdateUIApp(_)) => "whole app update",
+            Event::UserEvent(_) => "whole user event",
+            Event::WindowEvent {
+                event: WindowEvent::RedrawRequested,
+                ..
+            } => "whole redraw",
+            Event::WindowEvent { .. } => "whole window event",
+            _ => "whole other event",
+        };
+        let watch = warpui_core::stall_log::Watch::start();
+        self.handle_single_event(evt, window_target);
+        watch.done(kind, String::new);
+    }
+
+    fn handle_single_event(&mut self, evt: Event<CustomEvent>, window_target: &ActiveEventLoop) {
         window_target.set_control_flow(ControlFlow::Wait);
 
         match evt {

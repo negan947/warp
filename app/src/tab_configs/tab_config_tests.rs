@@ -135,7 +135,7 @@ group_color = "green"
     assert_eq!(config.group.as_deref(), Some("TRACKING"));
     assert_eq!(
         config.group_color,
-        Some(crate::themes::theme::AnsiColorIdentifier::Green)
+        Some(warp_core::ui::theme::AnsiColorIdentifier::Green)
     );
 }
 
