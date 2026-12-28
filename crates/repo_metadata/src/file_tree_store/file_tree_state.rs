@@ -1,17 +1,18 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::iter;
 use std::sync::Arc;
 
 use ignore::gitignore::Gitignore;
 use warp_util::standardized_path::StandardizedPath;
 
+use crate::file_tree_store::shared_map::SharedMap;
 use crate::file_tree_store::{FileTreeDirectoryEntryState, FileTreeEntry, FileTreeEntryState};
 use crate::{BuildTreeError, DirectoryEntry, Entry};
 
 #[derive(Debug, Clone)]
 pub(super) struct FileTreeMapStore {
-    state_map: HashMap<Arc<StandardizedPath>, FileTreeEntryState>,
-    parent_to_child_map: HashMap<Arc<StandardizedPath>, HashSet<Arc<StandardizedPath>>>,
+    state_map: SharedMap<FileTreeEntryState>,
+    parent_to_child_map: SharedMap<HashSet<Arc<StandardizedPath>>>,
 }
 
 impl From<Entry> for FileTreeMapStore {
@@ -37,23 +38,28 @@ impl From<Entry> for FileTreeMapStore {
 }
 
 impl FileTreeMapStore {
+    /// How many pieces of the tree the two stores do not share.
+    #[cfg(test)]
+    pub fn pieces_apart(&self, other: &Self) -> usize {
+        self.state_map.shards_apart(&other.state_map)
+            + self
+                .parent_to_child_map
+                .shards_apart(&other.parent_to_child_map)
+    }
+
     pub fn new_for_directory(directory_path: Arc<StandardizedPath>) -> Self {
         let directory = FileTreeEntryState::Directory(FileTreeDirectoryEntryState {
-            path: directory_path.clone(),
+            path: directory_path,
             ignored: false,
             loaded: true,
         });
 
-        let state_map = HashMap::from_iter([(directory_path, directory)]);
-
-        Self {
-            state_map,
-            parent_to_child_map: Default::default(),
-        }
+        Self::new_for_entry(directory)
     }
 
     pub fn new_for_entry(entry: FileTreeEntryState) -> Self {
-        let state_map = HashMap::from_iter([(entry.path_arc(), entry)]);
+        let mut state_map = SharedMap::default();
+        state_map.insert(entry.path_arc(), entry);
 
         Self {
             state_map,
@@ -97,8 +103,7 @@ impl FileTreeMapStore {
 
         if let Some(parent) = self.parent_directory(path) {
             self.parent_to_child_map
-                .entry(parent)
-                .or_default()
+                .get_or_default(parent)
                 .remove(path);
         }
 
@@ -176,8 +181,7 @@ impl FileTreeMapStore {
         let child_path: Arc<StandardizedPath> = child.path_arc();
         self.state_map.insert(child_path.clone(), child);
         self.parent_to_child_map
-            .entry(parent_path)
-            .or_default()
+            .get_or_default(parent_path)
             .insert(child_path.clone());
 
         Some(child_path)
@@ -215,8 +219,7 @@ impl FileTreeMapStore {
         // ATODO test this
         if let Some(parent) = self.parent_directory(&path) {
             self.parent_to_child_map
-                .entry(parent)
-                .or_default()
+                .get_or_default(parent)
                 .insert(path);
         }
     }
@@ -224,9 +227,7 @@ impl FileTreeMapStore {
     /// Renames the path in the tree from `path` to `new_path`.
     pub fn rename_path(&mut self, path: &StandardizedPath, new_path: &StandardizedPath) -> bool {
         // 1. Check if old path exists
-        let old_path_arc = if let Some((k, _)) = self.state_map.get_key_value(path) {
-            k.clone()
-        } else {
+        let Some(old_path_arc) = self.state_map.get_key(path).cloned() else {
             return false;
         };
 
@@ -253,8 +254,7 @@ impl FileTreeMapStore {
 
         // 7. Add to new parent's child list
         self.parent_to_child_map
-            .entry(new_parent_path)
-            .or_default()
+            .get_or_default(new_parent_path)
             .insert(new_path_arc.clone());
 
         // 8. If directory, handle children
@@ -304,14 +304,11 @@ impl FileTreeMapStore {
             }
 
             // Update parent's reference to this child
-            if let Some(parent) = new_child_path.parent() {
-                let parent_arc = Arc::new(parent);
-                self.parent_to_child_map
-                    .entry(parent_arc)
-                    .and_modify(|children| {
-                        children.remove(&path);
-                        children.insert(new_child_path.clone());
-                    });
+            if let Some(parent) = new_child_path.parent()
+                && let Some(children) = self.parent_to_child_map.get_mut(&parent)
+            {
+                children.remove(&path);
+                children.insert(new_child_path.clone());
             }
         }
     }

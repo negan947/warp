@@ -197,3 +197,35 @@ fn test_rename_directory_parent_child_link_consistency() {
         "Child path in parent_to_child_map should match the renamed child path"
     );
 }
+
+/// Every open tab holds a copy of the tree. A file event must not copy the whole tree on the UI
+/// thread because of them: only the file's piece and the piece with its directory's child list.
+#[test]
+fn test_a_write_beside_an_open_copy_copies_only_the_pieces_it_touches() {
+    let root = std_path("/repo");
+    let mut tree = FileTreeEntry::new_for_directory(Arc::new(root.clone()));
+    for i in 0..5_000 {
+        let path = format!("/repo/file{i}.txt");
+        tree.insert_entry_at_path(Arc::new(std_path(&path)), create_file_entry(&path));
+    }
+
+    let seen_by_a_tab = tree.clone();
+    let file = std_path("/repo/new.txt");
+    tree.insert_entry_at_path(Arc::new(file.clone()), create_file_entry("/repo/new.txt"));
+    assert!(tree.state_map.pieces_apart(&seen_by_a_tab.state_map) <= 2);
+
+    let gone = std_path("/repo/file7.txt");
+    tree.remove(&gone);
+    assert!(tree.state_map.pieces_apart(&seen_by_a_tab.state_map) <= 3);
+
+    // A path that is not there copies nothing.
+    let before = tree.clone();
+    tree.remove(&std_path("/repo/never/was.txt"));
+    assert!(tree.get_mut(&std_path("/repo/never/was.txt")).is_none());
+    assert_eq!(tree.state_map.pieces_apart(&before.state_map), 0);
+
+    assert!(tree.get(&file).is_some() && tree.get(&gone).is_none());
+    assert!(seen_by_a_tab.get(&file).is_none() && seen_by_a_tab.get(&gone).is_some());
+    assert_eq!(tree.child_paths(&root).count(), 5_000);
+    assert_eq!(seen_by_a_tab.child_paths(&root).count(), 5_000);
+}
